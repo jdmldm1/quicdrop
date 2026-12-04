@@ -48,7 +48,7 @@ impl Identity {
 }
 
 /// Write a secret readable only by its owner (on Unix).
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::{io::Write, os::unix::fs::OpenOptionsExt};

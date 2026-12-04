@@ -114,6 +114,12 @@
   const zone = $('zone'), pick = $('pick'), list = $('list'), bar = $('bar'), summary = $('summary');
   const queue = []; let active = 0, sent = 0, sentBytes = 0;
 
+  // The upload link from `qd link` carries a secret in the #fragment (never sent to the server or
+  // logged). Remember it, so this page keeps working when reopened without it.
+  const fromLink = new URLSearchParams(location.hash.slice(1)).get('t');
+  if (fromLink) { try { localStorage.setItem('qd-token', fromLink); } catch {} history.replaceState(null, '', location.pathname); }
+  let token = fromLink || (() => { try { return localStorage.getItem('qd-token'); } catch { return null; } })();
+
   const size = n => n < 1e3 ? n + ' B' : n < 1e6 ? (n / 1e3).toFixed(0) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(2) + ' GB';
   const hue = ext => `hsl(${[...ext].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 55% 38%)`;
 
@@ -168,6 +174,7 @@
     const fill = el.querySelector('.fill'); fill.style.width = '0';
     const xhr = new XMLHttpRequest(), t0 = performance.now();
     xhr.open('PUT', '/upload/' + encodeURIComponent(file.name));
+    if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
     label(el, 'Sending…', 'spin');
     xhr.upload.onprogress = e => {
       if (!e.lengthComputable) return;
@@ -184,7 +191,7 @@
     };
     xhr.onload = () => xhr.status === 200
       ? finish(true, (xhr.responseText === file.name ? 'Saved' : 'Saved as ' + xhr.responseText) + ' · ' + size(file.size))
-      : finish(false, xhr.responseText || 'Failed (' + xhr.status + ')');
+      : finish(false, xhr.status === 401 ? 'Not allowed: open the upload link from `qd link` on {{HOST}}' : xhr.responseText || 'Failed (' + xhr.status + ')');
     xhr.onerror = () => finish(false, 'Connection lost');
     xhr.send(file);
   }

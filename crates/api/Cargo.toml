@@ -1,0 +1,13 @@
+[package]
+name = "quicdrop-api"
+version.workspace = true
+edition.workspace = true
+description = "The app-facing API over quicdrop-core: what a Flutter or Android front end calls"
+
+[dependencies]
+anyhow = "1"
+quicdrop-core = { path = "../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -58,6 +58,7 @@ if (($userPath -split ';') -notcontains $binDir) {
 }
 if (($env:Path -split ';') -notcontains $binDir) { $env:Path += ";$binDir" }   # this window too
 & $exe --config-dir $cfg id | Out-Null          # make sure the identity exists
+& $exe --config-dir $cfg link --host localhost | Out-Null   # and the upload-page token
 
 # cmd.exe so stdout/stderr land in a log file (a headless task has no console).
 #
@@ -74,11 +75,12 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-# Inbound UDP 4455 (transfers) and TCP 4456 (upload page), only from Tailscale addresses.
+# Inbound UDP 4455 (transfers), TCP 4456 (upload page) and UDP 4457 (only used while `qd pair` waits),
+# only from Tailscale addresses.
 foreach ($name in 'quickdrop', 'QuicDrop') {
     Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
-foreach ($rule in @(@('UDP', 4455), @('TCP', 4456))) {
+foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457))) {
     New-NetFirewallRule -DisplayName 'QuicDrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
         -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
 }
@@ -108,7 +110,8 @@ Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 2
 Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"
 Write-Host "Receiving  : $Out  (UDP 4455, Tailscale addresses only)"
-Write-Host "Upload page: $(if ($tsIp) { "http://${tsIp}:4456" } else { 'off (Tailscale not found)' })"
+Write-Host "Upload page: $(if ($tsIp) { "http://${tsIp}:4456  (open the link from ``qd link``; it carries the page password)" } else { 'off (Tailscale not found)' })"
+Write-Host "Pair a new device with a QR code: qd pair      Check the device-list sync: qd status"
 Write-Host "Log        : $log"
 if (Test-Path $log) { Get-Content $log -Tail 5 }
 Write-Host "`nUpgrade: git pull; cargo build --release; re-run this script."

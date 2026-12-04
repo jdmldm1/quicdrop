@@ -1,9 +1,14 @@
 mod web;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand};
-use quicdrop_core::{identity, peers, transfer, Identity, Peers, DEFAULT_PORT};
-use std::{net::SocketAddr, path::{Path, PathBuf}, process::Command, time::Instant};
+use quicdrop_core::{identity, net, pair, peers, syncstate, transfer, Identity, Peers, DEFAULT_HTTP_PORT, DEFAULT_PORT, PAIR_PORT};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
 
 #[derive(Parser)]
 #[command(name = "qd", about = "QuicDrop: fast device-to-device file transfer over QUIC", version)]
@@ -19,6 +24,19 @@ struct Cli {
 enum Cmd {
     /// Show this device's fingerprint (what other devices need to pair with you)
     Id,
+    /// Show this device, who it is paired with, and whether the device-list sync is healthy
+    Status,
+    /// Pair with another device: with no argument, show a QR code and wait; with a code, join it
+    Pair {
+        /// The `quicdrop://pair?...` link shown by `qd pair` on the other device
+        code: Option<String>,
+        /// Address to put in the code (default: this device's Tailscale address)
+        #[arg(long)]
+        addr: Option<String>,
+        /// How long to wait for the other device
+        #[arg(long, default_value_t = 5)]
+        minutes: u64,
+    },
     /// Manage hand-added devices
     #[command(subcommand)]
     Peer(PeerCmd),
@@ -39,8 +57,20 @@ enum Cmd {
         /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (use your Tailscale address)
         #[arg(long)]
         http: Option<SocketAddr>,
+        /// Let anyone on the network upload to the web page without the token from `qd link`
+        #[arg(long, requires = "http")]
+        no_web_token: bool,
+        /// Largest single file the web page accepts, in MiB
+        #[arg(long, default_value_t = 20480, requires = "http")]
+        max_upload_mib: u64,
     },
-    /// Send files to a paired device
+    /// Show the web upload link (with its secret) as a QR code, to open on a phone
+    Link {
+        /// Host or address the link should use (default: this device's Tailscale address)
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Send files or whole folders to a paired device
     Send {
         peer: String,
         #[arg(required = true)]
@@ -48,6 +78,9 @@ enum Cmd {
         /// Override the saved address (host or host:port)
         #[arg(long)]
         addr: Option<String>,
+        /// How many files to send at the same time
+        #[arg(long, default_value_t = 4)]
+        parallel: usize,
     },
 }
 
@@ -76,11 +109,17 @@ async fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Id => println!("{}", id.fingerprint),
+        Cmd::Status => status(&dir, &id)?,
+        Cmd::Pair { code, addr, minutes } => pair_cmd(&dir, &id, code, addr, minutes).await?,
         Cmd::Peer(cmd) => peer(cmd, &dir, &id)?,
         Cmd::Devices(cmd) => devices(cmd, &dir, &id)?,
         Cmd::Sync => sync(&dir, &id)?,
-        Cmd::Recv { port, bind, out, http } => recv(&dir, &id, &format!("{bind}:{port}"), out, http).await?,
-        Cmd::Send { peer, files, addr } => send(&dir, &id, &peer, &files, addr).await?,
+        Cmd::Recv { port, bind, out, http, no_web_token, max_upload_mib } => {
+            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20 };
+            recv(&dir, &id, &format!("{bind}:{port}"), out, http.map(|addr| (addr, opts))).await?
+        }
+        Cmd::Link { host } => link(&dir, host)?,
+        Cmd::Send { peer, files, addr, parallel } => send(&dir, &peer, &files, addr, parallel).await?,
     }
     Ok(())
 }
@@ -89,6 +128,72 @@ async fn main() -> Result<()> {
 fn paired(dir: &Path, id: &Identity) -> Result<String> {
     let names: Vec<_> = Peers::load(dir, &id.fingerprint)?.all().iter().map(|p| p.0.to_string()).collect();
     Ok(if names.is_empty() { "(nobody yet)".into() } else { names.join(", ") })
+}
+
+/// This device's Tailscale IPv4 address, if the `tailscale` command is available.
+fn tailscale_ip() -> Option<String> {
+    let out = Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
+    let ip = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
+    ip.parse::<Ipv4Addr>().ok().map(|_| ip)
+}
+
+/// Print `text` as a QR code the terminal can show (inverted, for the usual dark terminal).
+fn print_qr(text: &str) {
+    use qrcode::{render::unicode::Dense1x2, QrCode};
+    match QrCode::new(text.as_bytes()) {
+        Ok(code) => println!("{}", code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).quiet_zone(true).build()),
+        Err(e) => eprintln!("(cannot draw a QR code: {e})"),
+    }
+}
+
+fn status(dir: &Path, id: &Identity) -> Result<()> {
+    println!("device       {}", net::device_name());
+    println!("fingerprint  {}", id.fingerprint);
+    println!("config       {}", dir.display());
+    match peers::devices_file(dir)? {
+        Some(file) => {
+            println!("devices file {}", file.display());
+            println!("device sync  {}", syncstate::describe(&syncstate::read(dir), syncstate::now()));
+        }
+        None => println!("devices file (none; `qd devices set <devices.txt>` shares one list between devices)"),
+    }
+    let peers = Peers::load(dir, &id.fingerprint)?;
+    if peers.all().is_empty() {
+        println!("paired with  (nobody yet; try `qd pair`)");
+    } else {
+        println!("paired with");
+    }
+    for (name, p, shared) in peers.all() {
+        println!("  {name:<14} {:<22} {}  {}", p.addr.as_deref().unwrap_or("-"), &p.fingerprint[..12], if shared { "devices file" } else { "paired directly" });
+    }
+    Ok(())
+}
+
+async fn pair_cmd(dir: &Path, id: &Identity, code: Option<String>, addr: Option<String>, minutes: u64) -> Result<()> {
+    if let Some(code) = code {
+        let offer = pair::Offer::parse(&code)?;
+        let name = pair::join(id, dir, &offer, &net::device_name()).await?;
+        println!("paired with {name}. Both devices now trust each other: `qd send {name} <files>`");
+        return Ok(());
+    }
+    let addr = addr.or_else(tailscale_ip).context("cannot find this device's Tailscale address; pass --addr <ip or name>")?;
+    let offer = pair::Offer::new(&net::device_name(), &id.fingerprint, &addr)?;
+    print_qr(&offer.uri());
+    println!("On the other device run:\n\n    qd pair '{}'\n", offer.uri());
+    println!("Waiting up to {minutes} min for it (UDP {PAIR_PORT}). This code works once.");
+    let joined = pair::host(id, dir, SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PAIR_PORT), &offer, Duration::from_secs(minutes * 60)).await?;
+    println!("paired with {} ({}…). Both devices now trust each other: `qd send {} <files>`", joined.name, &joined.fingerprint[..12], joined.name);
+    Ok(())
+}
+
+fn link(dir: &Path, host: Option<String>) -> Result<()> {
+    let token = net::web_token(dir)?;
+    let host = host.or_else(tailscale_ip).context("cannot find this device's Tailscale address; pass --host <ip or name>")?;
+    let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host };
+    let url = format!("http://{host}:{DEFAULT_HTTP_PORT}/#t={token}");
+    print_qr(&url);
+    println!("{url}\n\nAnyone with this link can upload here; it is the page's password. It is only reachable on your tailnet.");
+    Ok(())
 }
 
 fn peer(cmd: PeerCmd, dir: &Path, id: &Identity) -> Result<()> {
@@ -129,21 +234,42 @@ fn devices(cmd: DevicesCmd, dir: &Path, id: &Identity) -> Result<()> {
     Ok(())
 }
 
+/// Pull the devices repo, report who was added or removed, and remember how it went.
 fn sync(dir: &Path, id: &Identity) -> Result<()> {
+    let result = pull_devices(dir, id);
+    let error = result.as_ref().err().map(|e| format!("{e:#}"));
+    if let Err(e) = syncstate::record(dir, error.as_deref()) {
+        eprintln!("(could not save the sync status: {e})");
+    }
+    result
+}
+
+fn pull_devices(dir: &Path, id: &Identity) -> Result<()> {
     let file = peers::devices_file(dir)?.context("no devices file; run `qd devices set <devices.txt>` first")?;
     let repo = file.parent().context("devices file has no directory")?;
-    let pull = Command::new("git").arg("-C").arg(repo).args(["pull", "--ff-only"]).output().context("running git")?;
+    let before = Peers::load(dir, &id.fingerprint).ok().map(|p| p.trust_map());
+    // GIT_TERMINAL_PROMPT=0: a scheduled run must fail, not hang, if git wants a password.
+    let pull = Command::new("git").arg("-C").arg(repo).args(["pull", "--ff-only"]).env("GIT_TERMINAL_PROMPT", "0").output().context("running git")?;
     print!("{}", String::from_utf8_lossy(&pull.stdout));
-    if !pull.status.success() {
-        bail!("git pull failed: {}", String::from_utf8_lossy(&pull.stderr).trim());
+    ensure!(pull.status.success(), "git pull failed: {}", String::from_utf8_lossy(&pull.stderr).trim());
+
+    // Anything the pull changed is now trusted to send files here, so say so loudly.
+    let after = Peers::load(dir, &id.fingerprint)?.trust_map();
+    if let Some(before) = before {
+        for (fp, name) in after.iter().filter(|(fp, _)| !before.contains_key(*fp)) {
+            println!("+ now trusting {name} ({}…)", &fp[..12]);
+        }
+        for (fp, name) in before.iter().filter(|(fp, _)| !after.contains_key(*fp)) {
+            println!("- no longer trusting {name} ({}…)", &fp[..12]);
+        }
     }
     println!("paired with: {}", paired(dir, id)?);
     Ok(())
 }
 
-async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http: Option<SocketAddr>) -> Result<()> {
+async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http: Option<(SocketAddr, web::Options)>) -> Result<()> {
     if Peers::load(dir, &id.fingerprint)?.all().is_empty() {
-        bail!("no paired devices; run `qd devices set devices.txt` or `qd peer add`");
+        bail!("no paired devices; run `qd pair`, `qd devices set devices.txt` or `qd peer add`");
     }
     let out = match out {
         Some(out) => out,
@@ -155,7 +281,7 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
     };
     let web = async {
         match http {
-            Some(addr) => web::serve(addr, out.clone(), |msg| println!("{msg}")).await,
+            Some((addr, opts)) => web::serve(addr, out.clone(), opts, |msg| println!("{msg}")).await,
             None => std::future::pending().await,
         }
     };
@@ -166,23 +292,15 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
     }
 }
 
-async fn send(dir: &Path, id: &Identity, peer: &str, files: &[PathBuf], addr: Option<String>) -> Result<()> {
-    let peers = Peers::load(dir, &id.fingerprint)?;
-    let peer = peers.get(peer).with_context(|| format!("unknown peer {peer}; pair first"))?;
-    let addr = addr.or_else(|| peer.addr.clone()).context("no address; pass --addr or save one with `peer add --addr`")?;
-    let conn = transfer::connect(id, &peer.fingerprint, transfer::resolve(&addr).await?).await?;
-
-    for file in files {
-        let name = file.display();
-        let started = Instant::now();
-        transfer::send_file(&conn, file, |done, total| {
-            eprint!("\r{name}: {:>5.1}%  {:>8.1} MiB", done as f64 * 100.0 / total.max(1) as f64, done as f64 / 1048576.0);
+async fn send(dir: &Path, peer: &str, files: &[PathBuf], addr: Option<String>, parallel: usize) -> Result<()> {
+    let node = quicdrop_api::Node::open(dir)?;
+    let started = Instant::now();
+    let done = node
+        .send(peer, files, addr.as_deref(), parallel, |p| {
+            eprint!("\r{} file(s): {:>5.1}%  {:>8.1} / {:.1} MiB   ", p.files, p.sent as f64 * 100.0 / p.total.max(1) as f64, p.sent as f64 / 1048576.0, p.total as f64 / 1048576.0);
         })
         .await?;
-        let mib = std::fs::metadata(file)?.len() as f64 / 1048576.0;
-        let secs = started.elapsed().as_secs_f64().max(0.001);
-        eprintln!("\r{name}: done, {mib:.1} MiB in {secs:.1}s ({:.1} MiB/s)        ", mib / secs);
-    }
-    conn.close(0u32.into(), b"done");
+    let (mib, secs) = (done.total as f64 / 1048576.0, started.elapsed().as_secs_f64().max(0.001));
+    eprintln!("\r{} file(s) sent: {mib:.1} MiB in {secs:.1}s ({:.1} MiB/s)            ", done.files, mib / secs);
     Ok(())
 }

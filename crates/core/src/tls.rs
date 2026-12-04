@@ -3,7 +3,7 @@
 
 #![allow(deprecated)] // ring provider: no PQ key exchange; fine inside WireGuard, easy to cross-compile
 
-use crate::{identity::fingerprint_of, peers::TrustMap, Identity, ALPN};
+use crate::{identity::fingerprint_of, peers::TrustMap, Identity, ALPNS, ALPN_PAIR};
 use anyhow::Result;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::{
@@ -24,17 +24,19 @@ fn provider() -> Arc<CryptoProvider> {
 
 #[derive(Debug)]
 struct Pinned {
-    trust: Trust,
+    /// `None` accepts any certificate (only for the pairing listener, which then checks a one-time secret).
+    trust: Option<Trust>,
     provider: Arc<CryptoProvider>,
 }
 
 impl Pinned {
-    fn new(trust: Trust) -> Arc<Self> {
+    fn new(trust: Option<Trust>) -> Arc<Self> {
         Arc::new(Self { trust, provider: provider() })
     }
 
     fn check(&self, cert: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        let known = self.trust.read().unwrap().contains_key(&fingerprint_of(cert));
+        let Some(trust) = &self.trust else { return Ok(()) };
+        let known = trust.read().unwrap().contains_key(&fingerprint_of(cert));
         known.then_some(()).ok_or_else(|| rustls::Error::General("peer certificate is not paired".into()))
     }
 
@@ -88,31 +90,66 @@ fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.keep_alive_interval(Some(Duration::from_secs(10)));
     t.max_idle_timeout(Some(Duration::from_secs(30).try_into().expect("valid timeout")));
+    // Bigger flow-control windows than the defaults (about 1.2 MB per stream), so a long, fat
+    // link (high round-trip time) is not throttled by waiting for window updates.
+    t.stream_receive_window((16u32 << 20).into());
+    t.receive_window((64u32 << 20).into());
+    t.send_window(64 << 20);
     Arc::new(t)
 }
 
-/// Server config accepting only peers in `trust`.
-pub fn server_config(id: &Identity, trust: Trust) -> Result<quinn::ServerConfig> {
+fn server_tls(id: &Identity, verifier: Arc<Pinned>, alpns: &[&[u8]]) -> Result<quinn::ServerConfig> {
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_client_cert_verifier(Pinned::new(trust))
+        .with_client_cert_verifier(verifier)
         .with_single_cert(vec![id.cert.clone()], id.key())?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = alpns.iter().map(|a| a.to_vec()).collect();
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     cfg.transport_config(transport());
     Ok(cfg)
 }
 
+/// Server config accepting only peers in `trust`, speaking every protocol in [`ALPNS`].
+pub fn server_config(id: &Identity, trust: Trust) -> Result<quinn::ServerConfig> {
+    server_tls(id, Pinned::new(Some(trust)), ALPNS)
+}
+
+/// Server config for the one-time pairing handshake: any client certificate is allowed to
+/// connect (it is then identified by its fingerprint and must present the one-time secret).
+pub fn pair_server_config(id: &Identity) -> Result<quinn::ServerConfig> {
+    server_tls(id, Pinned::new(None), &[ALPN_PAIR])
+}
+
 /// Client config that only connects to a server presenting `peer_fingerprint`.
 pub fn client_config(id: &Identity, peer_fingerprint: &str) -> Result<quinn::ClientConfig> {
+    client_config_alpn(id, peer_fingerprint, ALPNS)
+}
+
+/// As [`client_config`], offering only the given protocols.
+pub fn client_config_alpn(id: &Identity, peer_fingerprint: &str, alpns: &[&[u8]]) -> Result<quinn::ClientConfig> {
     let only_peer = TrustMap::from([(peer_fingerprint.to_string(), String::new())]);
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
-        .with_custom_certificate_verifier(Pinned::new(Arc::new(RwLock::new(only_peer))))
+        .with_custom_certificate_verifier(Pinned::new(Some(Arc::new(RwLock::new(only_peer)))))
         .with_client_auth_cert(vec![id.cert.clone()], id.key())?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = alpns.iter().map(|a| a.to_vec()).collect();
     let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(transport());
     Ok(cfg)
+}
+
+/// The fingerprint of the certificate the remote end of `conn` presented.
+pub fn peer_fingerprint(conn: &quinn::Connection) -> Option<String> {
+    let certs = conn.peer_identity()?.downcast::<Vec<CertificateDer<'static>>>().ok()?;
+    Some(fingerprint_of(certs.first()?))
+}
+
+/// Which protocol the handshake settled on: 2 or 1.
+pub fn protocol_version(conn: &quinn::Connection) -> u8 {
+    let proto = conn
+        .handshake_data()
+        .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|d| d.protocol.clone());
+    if proto.as_deref() == Some(crate::ALPN_V2) { 2 } else { 1 }
 }

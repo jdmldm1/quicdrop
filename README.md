@@ -16,13 +16,25 @@ qd id                          # prints this device's fingerprint
 qd devices set path/to/devices.txt
 qd sync                        # git pull, to pick up newly added devices
 
-# or pair one device manually (on both sides; --addr is a tailnet IP or MagicDNS name)
-qd peer add bethel <bethel-fingerprint> --addr bethel
-qd peer add shiloh <shiloh-fingerprint> --addr shiloh
+# or pair with a QR code (no fingerprints to copy; see "Pairing" below)
+qd pair                        # on one device: shows a QR code and waits
+qd pair 'quicdrop://pair?...'  # on the other: paste the link it printed
 
 qd recv --out ~/Downloads      # receiver (UDP 4455)
-qd send bethel photo.jpg video.mp4
+qd send bethel photo.jpg video.mp4 ~/Pictures/trip   # files and whole folders
+qd status                      # who you are paired with, and whether the device-list sync is healthy
 ```
+
+`qd send` sends up to 4 files at once (`--parallel N`) and resumes an interrupted file where it stopped.
+Folders keep their structure; empty folders and symlinks are skipped.
+
+## Pairing
+
+`qd pair` shows a QR code and a `quicdrop://pair?...` link and waits (5 minutes, UDP 4457). The other
+device scans or pastes it. The code carries this device's fingerprint, so the joining device knows it
+reached the right machine, plus a one-time secret, so this device knows the joiner saw the code. Both
+sides then trust each other. The secret works once; five wrong guesses stop the wait. Treat the code
+like a password until it is used. (Manual pairing with `qd peer add name fingerprint --addr host` still works.)
 
 ## Run the receiver at all times
 
@@ -37,9 +49,11 @@ cargo build --release && sudo packaging/linux/install.sh      # logs: journalctl
 # so it uses the same identity as devices.txt. Opens UDP 4455 and TCP 4456 to Tailscale addresses only.
 cargo build --release; .\packaging\windows\install.ps1      # log: %LOCALAPPDATA%\quicdrop\receiver.log
 ```
-The installers also set up a timer (systemd timer / scheduled task) that runs `qd sync` every 5 minutes,
+The installers open UDP 4455, TCP 4456 and UDP 4457 to Tailscale addresses only, and also set up a timer (systemd timer / scheduled task) that runs `qd sync` every 5 minutes,
 so devices added to `devices.txt` are trusted shortly after they push. This needs `qd devices set` to have
-been run first. Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
+been run first. Every sync prints which devices it started or stopped trusting (`+ now trusting ...`), and
+`qd status` shows when the last sync succeeded or what it is failing with. Because the pull decides who may send
+files to this machine, keep that repo private and limit who can push to it. Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
 Both installers put `qd` on your PATH (`/usr/local/bin` on Linux, your user PATH on Windows; open a new terminal after the first Windows install).
 
 **Upgrading from the old name (`quickdrop`):** just re-run the installer. It removes the old services and
@@ -48,14 +62,18 @@ fingerprint and `devices.txt` stays valid.
 
 ## Upload page (any browser)
 
-The installers start the receiver with `--http <tailscale-ip>:4456`. Open `http://<device>:4456` in any
-browser on your tailnet (a phone works), drop or paste files, and they land in the receive folder. From a terminal:
-`curl -T file.zip http://shiloh:4456/upload/file.zip`.
+The installers start the receiver with `--http <tailscale-ip>:4456`. Run `qd link` on the receiving device: it
+shows a QR code and a link like `http://<device>:4456/#t=<secret>`. Open it in any browser on your tailnet (a
+phone works; scan the QR), drop or paste files, and they land in the receive folder. The page remembers the
+secret, so you can bookmark the plain address afterwards. From a terminal:
+`curl -T file.zip -H "Authorization: Bearer <secret>" http://shiloh:4456/upload/file.zip`.
 
-It is bound to the Tailscale address only, never the LAN, and accepts only `PUT` (so another website
-cannot post to it from your browser). It has **no login**: any device on your tailnet can upload.
-Paired-device transfers over QUIC remain certificate-authenticated. Drop `--http` from the service
-to turn the page off.
+It is bound to the Tailscale address only, never the LAN, and accepts only `PUT` (so another website cannot
+post to it from your browser). Uploads need the secret in the link (stored in `web-token` in the config
+folder; delete that file and restart to change it), and are refused when a file is over `--max-upload-mib`
+(default 20 GiB) or the disk would be left with less than 64 MiB free. `--no-web-token` removes the secret
+(anyone on your tailnet can then upload), and for finer control use a Tailscale ACL on TCP 4456. Drop `--http`
+from the service to turn the page off. Paired-device transfers over QUIC are certificate-authenticated.
 
 ## Android
 
@@ -75,15 +93,24 @@ Not done yet: sending whole folders, a progress bar, and a release signing confi
 ## Design
 - Identity: self-signed Ed25519 cert per device (`cert.der`, `key.der` in the config dir).
 - Trust: peers are pinned by SHA-256 certificate fingerprint, both directions. Unpaired devices fail the handshake.
-- Transfer: one QUIC stream per file; the receiver reports a resume offset; BLAKE3 over the whole file is verified before the file appears.
-- Receiver sanitises names (no paths) and never overwrites (`name (1).ext`).
-- The wire-protocol id is still `quickdrop/1` (a rename would cut off devices not yet updated).
+- Transfer: one QUIC stream per file, several at once; the receiver reports a resume offset; BLAKE3 over the whole file is verified before the file appears. Flow-control windows are enlarged for high-latency links.
+- Receiver sanitises every path component (no `..`, no absolute paths, no `C:`, no stream names, no reserved Windows names), never overwrites (`name (1).ext`), and refuses a file the disk cannot hold.
+- Protocol: `quicdrop/2` adds relative paths (folders). `quickdrop/1` (the old id) is still accepted, so devices that have not updated keep working; sending a folder to one is refused with a clear message.
+- Code layout: `crates/core` (protocol, trust, pairing), `crates/api` (the plain-types API a UI calls), `crates/cli` (`qd` and the upload page).
+
+## Development
+
+```bash
+cargo test --workspace      # unit tests, loopback transfer/resume/pairing tests, upload-page tests
+cargo clippy --workspace --all-targets -- -D warnings
+```
+CI (`.github/workflows/ci.yml`) runs both on Linux, Windows and macOS.
 
 ## Roadmap
 1. [x] Core + CLI: pairing, send/recv, resume, checksum
-2. [x] Always-on receiver, shared device list with auto-sync, browser upload page
-3. [ ] Parallel streams, directory send, throughput tuning for WAN
-4. [ ] Pairing by QR/short code instead of copy-pasting fingerprints
-5. [ ] Flutter UI via flutter_rust_bridge (desktop first)
+2. [x] Always-on receiver, shared device list with auto-sync, browser upload page (token, size and disk limits)
+3. [x] Directory send, parallel files, larger flow-control windows (not yet measured on a real WAN link)
+4. [x] Pairing by QR/link instead of copy-pasting fingerprints
+5. [ ] Flutter UI via flutter_rust_bridge (desktop first): the Rust side is ready (`crates/api`); needs the Flutter SDK
 6. [x] Android (share target + foreground service, native app)
-7. [ ] iOS (share extension)
+7. [ ] iOS (share extension): not planned for now

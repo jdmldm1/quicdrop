@@ -144,7 +144,8 @@ pub extern "system" fn Java_app_quicdrop_Native_send(
         let peer = peers.get(&peer).with_context(|| format!("unknown device {peer}"))?;
         let addr = peer.addr.clone().context("no address saved for that device")?;
         let conn = transfer::connect(&id, &peer.fingerprint, transfer::resolve(&addr).await?).await?;
-        let sent = transfer::send_file(&conn, &file, |_, _| {}).await;
+        let items = transfer::collect(std::slice::from_ref(&file))?;
+        let sent = transfer::send_all(&conn, &items, 1, |_, _, _| {}).await;
         conn.close(0u32.into(), b"done");
         sent
     });

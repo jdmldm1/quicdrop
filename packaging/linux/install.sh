@@ -26,6 +26,8 @@ fi
 install -d -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" "$HOME_DIR/quicdrop" "$OUT"
 install -m 0755 "$REPO/target/release/qd" /usr/local/bin/qd
 as_user /usr/local/bin/qd id >/dev/null   # creates the identity on first install (or moves the old one over)
+as_user /usr/local/bin/qd link --host localhost >/dev/null   # creates the upload-page token (the service cannot write to ~/.config)
+CFG="$(as_user sh -c 'echo "${XDG_CONFIG_HOME:-$HOME/.config}"')/quicdrop"
 
 # Upload page on the Tailscale address only (not the LAN). Skipped if Tailscale is not running.
 TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
@@ -82,7 +84,7 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/usr/local/bin/qd sync
 TimeoutStartSec=120
-$(hardening "$(dirname "$DEVICES")")
+$(hardening "$(dirname "$DEVICES") -$CFG")
 EOF
     cat > /etc/systemd/system/quicdrop-sync.timer <<EOF
 [Unit]
@@ -109,5 +111,5 @@ case "$DEVICES" in /*) systemctl enable --now quicdrop-sync.timer ;; esac
 sleep 1
 systemctl --no-pager --lines=3 status quicdrop.service || true
 WEB="${TS_IP:+http://$TS_IP:4456 (Tailscale only)}"
-printf '\nReceiving into %s on UDP 4455.\nUpload page: %s.\nDevice list: %s.\nAllow UDP 4455 and TCP 4456 from your tailnet if a firewall is active (ufw: allow in on tailscale0).\n' \
+printf '\nReceiving into %s on UDP 4455.\nUpload page: %s (open the link from `qd link`; it carries the page password).\nDevice list: %s (check it with `qd status`).\nAllow UDP 4455 and TCP 4456 from your tailnet if a firewall is active (ufw: allow in on tailscale0).\nTo pair a new device with a QR code run `qd pair`; it also needs UDP 4457 from your tailnet while it waits.\n' \
     "$OUT" "${WEB:-off (Tailscale not running)}" "$SYNC"
