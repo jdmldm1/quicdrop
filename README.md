@@ -23,6 +23,21 @@ quickdrop recv --out ~/Downloads        # receiver (UDP 4455)
 quickdrop send bethel photo.jpg video.mp4
 ```
 
+## Run the receiver at all times
+
+Receives into `~/quickdrop/received` (UDP 4455), starts at boot, restarts if it dies.
+
+```bash
+# Linux (systemd)
+cargo build --release && sudo packaging/linux/install.sh      # logs: journalctl -u quickdrop -f
+```
+```powershell
+# Windows (elevated PowerShell): a Scheduled Task running as you, not a Windows Service,
+# so it uses the same identity as devices.txt. Opens UDP 4455 to Tailscale addresses only.
+cargo build --release; .\packaging\windows\install.ps1      # log: %LOCALAPPDATA%\quickdrop\receiver.log
+```
+Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
+
 ## Design
 - Identity: self-signed Ed25519 cert per device (`cert.der`, `key.der` in the config dir).
 - Trust: peers are pinned by SHA-256 certificate fingerprint, both directions. Unpaired devices fail the handshake.

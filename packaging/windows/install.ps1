@@ -1,0 +1,61 @@
+<#
+.SYNOPSIS
+  Install quickdrop as a background receiver that starts at boot and restarts if it stops.
+.DESCRIPTION
+  Run from an elevated PowerShell, from the repo, after `cargo build --release`:
+      .\packaging\windows\install.ps1
+  Receives into %USERPROFILE%\quickdrop\received on UDP 4455.
+
+  This is a Scheduled Task, not a Windows Service. A plain console program cannot be a
+  service without a wrapper, and a service runs as SYSTEM, which would use a different
+  identity (certificate) than the one listed in devices.txt. The task runs as YOU.
+#>
+param([string]$Out = (Join-Path $env:USERPROFILE 'quickdrop\received'))
+$ErrorActionPreference = 'Stop'
+
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) { throw 'Run this from an elevated (Administrator) PowerShell.' }
+
+$repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
+$built = Join-Path $repo 'target\release\quickdrop.exe'
+if (-not (Test-Path $built)) { throw "Build first: cargo build --release  (missing $built)" }
+
+$taskName = 'quickdrop-receiver'
+$binDir = Join-Path $env:LOCALAPPDATA 'quickdrop\bin'
+$exe = Join-Path $binDir 'quickdrop.exe'
+$cfg = Join-Path $env:APPDATA 'quickdrop'      # resolved now, as you, and passed explicitly
+$log = Join-Path $env:LOCALAPPDATA 'quickdrop\receiver.log'
+
+# Stop a running copy so the binary can be replaced (re-running this script upgrades).
+if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+}
+Get-Process quickdrop -ErrorAction SilentlyContinue | Stop-Process -Force
+New-Item -ItemType Directory -Force $binDir, $Out | Out-Null
+Copy-Item $built $exe -Force
+& $exe --config-dir $cfg id | Out-Null          # make sure the identity exists
+
+# cmd.exe so stdout/stderr land in a log file (a headless task has no console).
+$args = "/c `"`"$exe`" --config-dir `"$cfg`" recv --out `"$Out`" >> `"$log`" 2>&1`""
+$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $args
+$trigger = New-ScheduledTaskTrigger -AtStartup
+# S4U: runs as you whether or not you are logged on, without storing your password.
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+
+# Inbound UDP 4455, only from Tailscale addresses.
+Get-NetFirewallRule -DisplayName 'quickdrop' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName 'quickdrop' -Direction Inbound -Protocol UDP -LocalPort 4455 `
+    -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
+
+Start-ScheduledTask -TaskName $taskName
+Start-Sleep -Seconds 2
+Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"
+Write-Host "Receiving  : $Out  (UDP 4455, Tailscale addresses only)"
+Write-Host "Log        : $log"
+if (Test-Path $log) { Get-Content $log -Tail 5 }
+Write-Host "`nUpgrade: git pull; cargo build --release; re-run this script."
+Write-Host "Remove  : .\packaging\windows\uninstall.ps1"

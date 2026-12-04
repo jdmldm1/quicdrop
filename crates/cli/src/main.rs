@@ -29,8 +29,9 @@ enum Cmd {
     Recv {
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
-        #[arg(long, default_value = ".")]
-        out: PathBuf,
+        /// Where received files go (default: ~/quickdrop/received)
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[arg(long, default_value = "0.0.0.0")]
         bind: String,
     },
@@ -127,6 +128,10 @@ async fn main() -> Result<()> {
             if peers.is_empty() {
                 bail!("no paired devices; run `quickdrop devices set devices.txt` or `quickdrop peer add`");
             }
+            let out = match out {
+                Some(o) => o,
+                None => dirs::home_dir().context("no home directory; pass --out")?.join("quickdrop").join("received"),
+            };
             let addr: SocketAddr = format!("{bind}:{port}").parse().context("bad --bind/--port")?;
             tokio::select! {
                 r = transfer::serve(&id, { let (d, f) = (dir.clone(), id.fingerprint.clone()); move || Peers::load(&d, &f) }, addr, out, |m| println!("{m}")) => r?,
