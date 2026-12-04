@@ -3,7 +3,7 @@
 
 #![allow(deprecated)] // ring provider: no PQ key exchange; fine inside WireGuard, easy to cross-compile
 
-use crate::{identity::fingerprint_of, peers::TrustMap, Identity, ALPNS, ALPN_PAIR};
+use crate::{identity::fingerprint_of, peers::TrustMap, Identity, ALPNS, ALPN_MESH, ALPN_PAIR};
 use anyhow::Result;
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::{
@@ -111,7 +111,8 @@ fn server_tls(id: &Identity, verifier: Arc<Pinned>, alpns: &[&[u8]]) -> Result<q
 
 /// Server config accepting only peers in `trust`, speaking every protocol in [`ALPNS`].
 pub fn server_config(id: &Identity, trust: Trust) -> Result<quinn::ServerConfig> {
-    server_tls(id, Pinned::new(Some(trust)), ALPNS)
+    let alpns: Vec<&[u8]> = ALPNS.iter().copied().chain([ALPN_MESH]).collect();
+    server_tls(id, Pinned::new(Some(trust)), &alpns)
 }
 
 /// Server config for the one-time pairing handshake: any client certificate is allowed to
@@ -143,6 +144,12 @@ pub fn client_config_alpn(id: &Identity, peer_fingerprint: &str, alpns: &[&[u8]]
 pub fn peer_fingerprint(conn: &quinn::Connection) -> Option<String> {
     let certs = conn.peer_identity()?.downcast::<Vec<CertificateDer<'static>>>().ok()?;
     Some(fingerprint_of(certs.first()?))
+}
+
+/// True if the handshake settled on the device-list exchange protocol.
+pub fn is_mesh(conn: &quinn::Connection) -> bool {
+    let proto = conn.handshake_data().and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok()).and_then(|d| d.protocol.clone());
+    proto.as_deref() == Some(ALPN_MESH)
 }
 
 /// Which protocol the handshake settled on: 2 or 1.

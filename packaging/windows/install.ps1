@@ -8,9 +8,17 @@
 
   This is a Scheduled Task, not a Windows Service. A plain console program cannot be a
   service without a wrapper, and a service runs as SYSTEM, which would use a different
-  identity (certificate) than the one listed in devices.txt. The task runs as YOU.
+  identity (certificate) than the one your other devices trust. The task runs as YOU.
 #>
-param([string]$Out = (Join-Path $env:USERPROFILE 'quicdrop\received'))
+param(
+    [string]$Out = (Join-Path $env:USERPROFILE 'quicdrop\received'),
+    # Who may reach this device through the firewall: Tailscale plus your own subnet by default.
+    # Use 'Any' to also allow other subnets (an office network with several VLANs, say).
+    [string]$AllowFrom = '100.64.0.0/10,LocalSubnet',
+    # Where to serve the upload web page, e.g. 192.168.1.20:4456. Default: the Tailscale address if
+    # there is one, otherwise no web page.
+    [string]$Http = ''
+)
 $ErrorActionPreference = 'Stop'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -62,9 +70,10 @@ if (($env:Path -split ';') -notcontains $binDir) { $env:Path += ";$binDir" }   #
 
 # cmd.exe so stdout/stderr land in a log file (a headless task has no console).
 #
-# Upload page on the Tailscale address only (not the LAN). Skipped if Tailscale is not found.
+# Upload page: where you say (-Http), else on the Tailscale address, else off. Tailscale is optional.
 $tsIp = if (Get-Command tailscale -ErrorAction SilentlyContinue) { (& tailscale ip -4 2>$null | Select-Object -First 1) }
-$http = if ($tsIp) { " --http ${tsIp}:4456" } else { '' }
+$webAddr = if ($Http) { $Http } elseif ($tsIp) { "${tsIp}:4456" } else { '' }
+$http = if ($webAddr) { " --http $webAddr" } else { '' }
 $taskArgs = "/c `"`"$exe`" --config-dir `"$cfg`" recv --out `"$Out`"$http >> `"$log`" 2>&1`""
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $taskArgs
 $trigger = New-ScheduledTaskTrigger -AtStartup
@@ -76,42 +85,25 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
 # Inbound UDP 4455 (transfers), TCP 4456 (upload page) and UDP 4457 (only used while `qd pair` waits),
-# only from Tailscale addresses.
+# only from $AllowFrom.
 foreach ($name in 'quickdrop', 'QuicDrop') {
     Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
 foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457))) {
     New-NetFirewallRule -DisplayName 'QuicDrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
-        -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
+        -RemoteAddress ($AllowFrom -split ',') -Program $exe -Action Allow -Profile Any | Out-Null
 }
 
-# Keep the shared devices file fresh: `qd sync` (git pull) every 5 minutes.
-# The receiver re-reads the file itself, so new devices are trusted seconds after the pull.
-# This one runs as you while you are logged in (not S4U): git needs your saved GitHub
-# credentials, which Windows only unlocks in a real logon session.
-$syncTask = 'quicdrop-sync'
-$devices = (& $exe --config-dir $cfg devices show) -join ''
-if ($devices -match '^[A-Za-z]:\\|^\\\\') {
-    $syncCmd = "& '$exe' --config-dir '$cfg' sync *>> '$log'"
-    $syncAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -Command `"$syncCmd`""
-    $syncTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-    $syncPrincipal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $syncSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $syncTask -Action $syncAction -Trigger $syncTrigger -Principal $syncPrincipal -Settings $syncSettings -Force | Out-Null
-    Write-Host "Device list: pulled from $(Split-Path $devices) every 5 minutes (task $syncTask)"
-} else {
-    Unregister-ScheduledTask -TaskName $syncTask -Confirm:$false -ErrorAction SilentlyContinue
-    Write-Host "No devices file set, so no sync task. Run: qd devices set <devices.txt>, then re-run this script."
-}
+# The device list now syncs inside the receiver itself (over QuicDrop, every 30 seconds), so the old
+# git-pull task is not needed any more.
+Unregister-ScheduledTask -TaskName 'quicdrop-sync' -Confirm:$false -ErrorAction SilentlyContinue
 
 Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 2
 Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"
-Write-Host "Receiving  : $Out  (UDP 4455, Tailscale addresses only)"
-Write-Host "Upload page: $(if ($tsIp) { "http://${tsIp}:4456  (open the link from ``qd link``; it carries the page password)" } else { 'off (Tailscale not found)' })"
-Write-Host "Pair a new device with a QR code: qd pair      Check the device-list sync: qd status"
+Write-Host "Receiving  : $Out  (UDP 4455, reachable from: $AllowFrom)"
+Write-Host "Upload page: $(if ($webAddr) { "http://$webAddr  (open the link from ``qd link``; it carries the page password)" } else { 'off (pass -Http <ip:4456> to turn it on)' })"
+Write-Host "Pair a new device with a QR code: qd pair      The device list syncs by itself; check it with: qd status"
 Write-Host "Log        : $log"
 if (Test-Path $log) { Get-Content $log -Tail 5 }
 Write-Host "`nUpgrade: git pull; cargo build --release; re-run this script."

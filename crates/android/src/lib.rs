@@ -52,7 +52,8 @@ pub extern "system" fn Java_app_quicdrop_Native_init(mut env: JNIEnv, _: JClass,
     reply(&mut env, &fingerprint)
 }
 
-/// One line per paired device: `name<TAB>address<TAB>fingerprint<TAB>shared` (shared = 1 for devices.txt entries).
+/// One line per paired device: `name<TAB>address<TAB>fingerprint<TAB>0` (the last field is always 0 now;
+/// every device can be removed, and removals spread to the other devices).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_peers(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
     let dir = PathBuf::from(text(&mut env, &dir));
@@ -60,7 +61,7 @@ pub extern "system" fn Java_app_quicdrop_Native_peers(mut env: JNIEnv, _: JClass
         peers
             .all()
             .iter()
-            .map(|(n, p, shared)| format!("{n}\t{}\t{}\t{}", p.addr.as_deref().unwrap_or(""), p.fingerprint, *shared as u8))
+            .map(|(n, p)| format!("{n}\t{}\t{}\t0", p.addr.as_deref().unwrap_or(""), p.fingerprint))
             .collect::<Vec<_>>()
             .join("\n")
     });
@@ -85,7 +86,7 @@ pub extern "system" fn Java_app_quicdrop_Native_removePeer(mut env: JNIEnv, _: J
     let (dir, name) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &name));
     let result = (|| {
         let (_, mut peers) = load(&dir)?;
-        anyhow::ensure!(peers.remove(&name), "{name} comes from devices.txt; edit that file instead");
+        anyhow::ensure!(peers.remove(&name), "no device named {name}");
         peers.save()
     })();
     outcome(&mut env, result)
@@ -108,16 +109,12 @@ pub extern "system" fn Java_app_quicdrop_Native_startReceiver(
     let result = (|| {
         let id = Identity::load_or_create(&dir)?;
         let bind = format!("0.0.0.0:{port}").parse().context("bad port")?;
-        let load_peers = {
-            let (dir, fp) = (dir.clone(), id.fingerprint.clone());
-            move || Peers::load(&dir, &fp)
-        };
         let mut slot = RECEIVER.lock().unwrap();
         if let Some(old) = slot.take() {
             old.abort();
         }
         *slot = Some(runtime().spawn(async move {
-            if let Err(e) = transfer::serve(&id, load_peers, bind, out, log).await {
+            if let Err(e) = transfer::serve_mesh(&id, &dir, bind, out, log).await {
                 log(format!("receiver stopped: {e:#}"));
             }
         }));
@@ -142,8 +139,7 @@ pub extern "system" fn Java_app_quicdrop_Native_send(
     let result = runtime().block_on(async {
         let (id, peers) = load(&dir)?;
         let peer = peers.get(&peer).with_context(|| format!("unknown device {peer}"))?;
-        let addr = peer.addr.clone().context("no address saved for that device")?;
-        let conn = transfer::connect(&id, &peer.fingerprint, transfer::resolve(&addr).await?).await?;
+        let conn = transfer::connect_peer(&id, peer, None).await?;
         let items = transfer::collect(std::slice::from_ref(&file))?;
         let sent = transfer::send_all(&conn, &items, 1, |_, _, _| {}).await;
         conn.close(0u32.into(), b"done");

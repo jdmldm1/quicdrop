@@ -1,7 +1,0 @@
-# QuicDrop devices: <name> <fingerprint> <address>
-# Fingerprints are public (a hash of each device's certificate); private keys never go in this repo.
-# Add your own line from `qd id`, commit, push; others run `qd sync`. Set it up once with `qd devices set <path to this file>`.
-shiloh 4318d27cbef3fbcde7f372b712ec80d5b7abd9c490d24714ce0a02c3db788d84 100.93.80.45
-manassas 48840282d0e16fa2e2b55ab0e10833a0d5c438373177a0a77af885151b22dd95 100.74.16.89
-bethel a953c89633bb5f4fd1887b71b9ece5e6868f4883391a0eda842e17b2c6ab449a 100.121.139.77
-phone 745b5788cdee22e7d66fdd88384eff8845e880412f9188dfa539936ef679ae5d 100.119.55.108

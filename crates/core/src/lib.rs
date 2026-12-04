@@ -5,6 +5,7 @@
 //! of every connection must present a pinned certificate (mutual TLS).
 
 pub mod identity;
+pub mod mesh;
 pub mod net;
 pub mod pair;
 pub mod peers;
@@ -25,6 +26,8 @@ pub const ALPN_V1: &[u8] = b"quickdrop/1";
 pub const ALPNS: &[&[u8]] = &[ALPN_V2, ALPN_V1];
 /// One-time pairing handshake (see [`pair`]).
 pub const ALPN_PAIR: &[u8] = b"quicdrop-pair/1";
+/// Device-list exchange between paired devices (see [`mesh`]).
+pub const ALPN_MESH: &[u8] = b"quicdrop-mesh/1";
 /// Default UDP port for transfers.
 pub const DEFAULT_PORT: u16 = 4455;
 /// Default TCP port of the browser upload page.

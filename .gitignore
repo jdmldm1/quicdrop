@@ -1,1 +1,4 @@
 /target
+devices.txt
+peers.json
+mesh.json

@@ -1,12 +1,12 @@
 mod web;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use quicdrop_core::{identity, net, pair, peers, syncstate, transfer, Identity, Peers, DEFAULT_HTTP_PORT, DEFAULT_PORT, PAIR_PORT};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    process::Command,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -24,26 +24,26 @@ struct Cli {
 enum Cmd {
     /// Show this device's fingerprint (what other devices need to pair with you)
     Id,
-    /// Show this device, who it is paired with, and whether the device-list sync is healthy
+    /// Show this device, who it is paired with, and whether the device list is syncing
     Status,
     /// Pair with another device: with no argument, show a QR code and wait; with a code, join it
     Pair {
         /// The `quicdrop://pair?...` link shown by `qd pair` on the other device
         code: Option<String>,
-        /// Address to put in the code (default: this device's Tailscale address)
+        /// Address to put in the code (default: this device's Tailscale address, else its LAN address)
         #[arg(long)]
         addr: Option<String>,
         /// How long to wait for the other device
         #[arg(long, default_value_t = 5)]
         minutes: u64,
     },
-    /// Manage hand-added devices
+    /// Manage paired devices (changes spread to every other device)
     #[command(subcommand)]
     Peer(PeerCmd),
-    /// Use a shared devices.txt: every device listed in it is paired automatically
+    /// Import devices from a devices.txt (optional: devices are normally shared by the mesh itself)
     #[command(subcommand)]
     Devices(DevicesCmd),
-    /// `git pull` the repo holding the devices file, to pick up new devices
+    /// Swap device lists with the other devices now (a running `qd recv` also does this every 30 seconds)
     Sync,
     /// Listen for files from paired devices
     Recv {
@@ -54,7 +54,7 @@ enum Cmd {
         /// Where received files go (default: ~/quicdrop/received)
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (use your Tailscale address).
+        /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (your Tailscale address) or 192.168.1.20:4456.
         /// Repeat to listen on more than one address (for example the Kubernetes bridge, for an SSO gateway)
         #[arg(long)]
         http: Vec<SocketAddr>,
@@ -74,7 +74,7 @@ enum Cmd {
     },
     /// Show the web upload link (with its secret) as a QR code, to open on a phone
     Link {
-        /// Host or address the link should use (default: this device's Tailscale address)
+        /// Host or address the link should use (default: this device's Tailscale address, else its LAN address)
         #[arg(long)]
         host: Option<String>,
     },
@@ -97,12 +97,13 @@ enum PeerCmd {
     /// Pair with a device by name and fingerprint, optionally with its address
     Add { name: String, fingerprint: String, #[arg(long)] addr: Option<String> },
     List,
+    /// Remove a device here and on every other device
     Rm { name: String },
 }
 
 #[derive(Subcommand)]
 enum DevicesCmd {
-    /// Use this devices file (re-read live, so edits apply without re-running anything)
+    /// Import this devices file now, and again whenever it gains entries (it never removes devices)
     Set { file: PathBuf },
     Show,
     Unset,
@@ -121,7 +122,7 @@ async fn main() -> Result<()> {
         Cmd::Pair { code, addr, minutes } => pair_cmd(&dir, &id, code, addr, minutes).await?,
         Cmd::Peer(cmd) => peer(cmd, &dir, &id)?,
         Cmd::Devices(cmd) => devices(cmd, &dir, &id)?,
-        Cmd::Sync => sync(&dir, &id)?,
+        Cmd::Sync => sync(&dir, &id).await?,
         Cmd::Recv { port, bind, out, http, no_web_token, trust_proxy, sso_group, max_upload_mib } => {
             let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20, sso: trust_proxy.map(|from| web::Sso { from, group: sso_group }) };
             recv(&dir, &id, &format!("{bind}:{port}"), out, http, opts).await?
@@ -138,11 +139,9 @@ fn paired(dir: &Path, id: &Identity) -> Result<String> {
     Ok(if names.is_empty() { "(nobody yet)".into() } else { names.join(", ") })
 }
 
-/// This device's Tailscale IPv4 address, if the `tailscale` command is available.
-fn tailscale_ip() -> Option<String> {
-    let out = Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
-    let ip = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
-    ip.parse::<Ipv4Addr>().ok().map(|_| ip)
+/// The address other devices should use for this one: Tailscale if present, else the LAN address.
+fn default_host() -> Option<String> {
+    net::local_addrs().into_iter().next()
 }
 
 /// Print `text` as a QR code the terminal can show (inverted, for the usual dark terminal).
@@ -158,12 +157,10 @@ fn status(dir: &Path, id: &Identity) -> Result<()> {
     println!("device       {}", net::device_name());
     println!("fingerprint  {}", id.fingerprint);
     println!("config       {}", dir.display());
-    match peers::devices_file(dir)? {
-        Some(file) => {
-            println!("devices file {}", file.display());
-            println!("device sync  {}", syncstate::describe(&syncstate::read(dir), syncstate::now()));
-        }
-        None => println!("devices file (none; `qd devices set <devices.txt>` shares one list between devices)"),
+    println!("addresses    {}", net::local_addrs().join(", "));
+    println!("device sync  {}", syncstate::describe(&syncstate::read(dir), syncstate::now()));
+    if let Some(file) = peers::devices_file(dir)? {
+        println!("devices file {} (imported into the shared list)", file.display());
     }
     let peers = Peers::load(dir, &id.fingerprint)?;
     if peers.all().is_empty() {
@@ -171,8 +168,8 @@ fn status(dir: &Path, id: &Identity) -> Result<()> {
     } else {
         println!("paired with");
     }
-    for (name, p, shared) in peers.all() {
-        println!("  {name:<14} {:<22} {}  {}", p.addr.as_deref().unwrap_or("-"), &p.fingerprint[..12], if shared { "devices file" } else { "paired directly" });
+    for (name, p) in peers.all() {
+        println!("  {name:<14} {:<22} {}", p.addresses().join(","), &p.fingerprint[..12]);
     }
     Ok(())
 }
@@ -182,25 +179,37 @@ async fn pair_cmd(dir: &Path, id: &Identity, code: Option<String>, addr: Option<
         let offer = pair::Offer::parse(&code)?;
         let name = pair::join(id, dir, &offer, &net::device_name()).await?;
         println!("paired with {name}. Both devices now trust each other: `qd send {name} <files>`");
+        share_list(dir, id).await;
         return Ok(());
     }
-    let addr = addr.or_else(tailscale_ip).context("cannot find this device's Tailscale address; pass --addr <ip or name>")?;
+    let addr = addr.or_else(default_host).context("cannot find this device's network address; pass --addr <ip or name>")?;
     let offer = pair::Offer::new(&net::device_name(), &id.fingerprint, &addr)?;
     print_qr(&offer.uri());
     println!("On the other device run:\n\n    qd pair '{}'\n", offer.uri());
     println!("Waiting up to {minutes} min for it (UDP {PAIR_PORT}). This code works once.");
     let joined = pair::host(id, dir, SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), PAIR_PORT), &offer, Duration::from_secs(minutes * 60)).await?;
     println!("paired with {} ({}…). Both devices now trust each other: `qd send {} <files>`", joined.name, &joined.fingerprint[..12], joined.name);
+    share_list(dir, id).await;
     Ok(())
+}
+
+/// Right after pairing, swap device lists so the new device learns the rest of the mesh at once
+/// (and the mesh learns about it as the other devices' next sync reaches this one).
+async fn share_list(dir: &Path, id: &Identity) {
+    let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|msg| println!("{msg}"));
+    match quicdrop_core::mesh::sync_once(id, dir, &log).await {
+        Ok(round) => println!("device list shared with {} of {} paired device(s); it reaches the others within about 30 seconds", round.reached, round.total),
+        Err(e) => println!("(could not share the device list yet: {e:#}; a running `qd recv` will retry)"),
+    }
 }
 
 fn link(dir: &Path, host: Option<String>) -> Result<()> {
     let token = net::web_token(dir)?;
-    let host = host.or_else(tailscale_ip).context("cannot find this device's Tailscale address; pass --host <ip or name>")?;
+    let host = host.or_else(default_host).context("cannot find this device's network address; pass --host <ip or name>")?;
     let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host };
     let url = format!("http://{host}:{DEFAULT_HTTP_PORT}/#t={token}");
     print_qr(&url);
-    println!("{url}\n\nAnyone with this link can upload here; it is the page's password. It is only reachable on your tailnet.");
+    println!("{url}\n\nAnyone with this link can upload here; it is the page's password. Open it only on a network you trust.");
     Ok(())
 }
 
@@ -213,15 +222,16 @@ fn peer(cmd: PeerCmd, dir: &Path, id: &Identity) -> Result<()> {
             println!("paired with {name}");
         }
         PeerCmd::List => {
-            for (name, p, shared) in peers.all() {
-                println!("{name}\t{}\t{}\t{}", p.addr.as_deref().unwrap_or("-"), p.fingerprint, if shared { "devices file" } else { "manual" });
+            for (name, p) in peers.all() {
+                println!("{name}\t{}\t{}", p.addresses().join(","), p.fingerprint);
             }
         }
         PeerCmd::Rm { name } => {
             if !peers.remove(&name) {
-                bail!("no hand-added peer {name} (devices-file entries are removed by editing that file)");
+                bail!("no paired device named {name}");
             }
             peers.save()?;
+            println!("removed {name}; the removal reaches the other devices at their next sync");
         }
     }
     Ok(())
@@ -242,36 +252,20 @@ fn devices(cmd: DevicesCmd, dir: &Path, id: &Identity) -> Result<()> {
     Ok(())
 }
 
-/// Pull the devices repo, report who was added or removed, and remember how it went.
-fn sync(dir: &Path, id: &Identity) -> Result<()> {
-    let result = pull_devices(dir, id);
-    let error = result.as_ref().err().map(|e| format!("{e:#}"));
-    if let Err(e) = syncstate::record(dir, error.as_deref()) {
-        eprintln!("(could not save the sync status: {e})");
-    }
-    result
-}
-
-fn pull_devices(dir: &Path, id: &Identity) -> Result<()> {
-    let file = peers::devices_file(dir)?.context("no devices file; run `qd devices set <devices.txt>` first")?;
-    let repo = file.parent().context("devices file has no directory")?;
-    let before = Peers::load(dir, &id.fingerprint).ok().map(|p| p.trust_map());
-    // GIT_TERMINAL_PROMPT=0: a scheduled run must fail, not hang, if git wants a password.
-    let pull = Command::new("git").arg("-C").arg(repo).args(["pull", "--ff-only"]).env("GIT_TERMINAL_PROMPT", "0").output().context("running git")?;
-    print!("{}", String::from_utf8_lossy(&pull.stdout));
-    ensure!(pull.status.success(), "git pull failed: {}", String::from_utf8_lossy(&pull.stderr).trim());
-
-    // Anything the pull changed is now trusted to send files here, so say so loudly.
+/// One device-list sync round, now.
+async fn sync(dir: &Path, id: &Identity) -> Result<()> {
+    let before = Peers::load(dir, &id.fingerprint)?.trust_map();
+    let log: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|msg| println!("{msg}"));
+    let round = quicdrop_core::mesh::sync_once(id, dir, &log).await?;
     let after = Peers::load(dir, &id.fingerprint)?.trust_map();
-    if let Some(before) = before {
-        for (fp, name) in after.iter().filter(|(fp, _)| !before.contains_key(*fp)) {
-            println!("+ now trusting {name} ({}…)", &fp[..12]);
-        }
-        for (fp, name) in before.iter().filter(|(fp, _)| !after.contains_key(*fp)) {
-            println!("- no longer trusting {name} ({}…)", &fp[..12]);
-        }
+    // Anything gained is now trusted to send files here, so say so loudly.
+    for (fp, name) in after.iter().filter(|(fp, _)| !before.contains_key(*fp)) {
+        println!("+ now trusting {name} ({}…)", &fp[..12]);
     }
-    println!("paired with: {}", paired(dir, id)?);
+    for (fp, name) in before.iter().filter(|(fp, _)| !after.contains_key(*fp)) {
+        println!("- no longer trusting {name} ({}…)", &fp[..12]);
+    }
+    println!("reached {} of {} paired device(s); paired with: {}", round.reached, round.total, paired(dir, id)?);
     Ok(())
 }
 
@@ -282,10 +276,6 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
     let out = match out {
         Some(out) => out,
         None => dirs::home_dir().context("no home directory; pass --out")?.join("quicdrop/received"),
-    };
-    let load = {
-        let (dir, fingerprint) = (dir.to_path_buf(), id.fingerprint.clone());
-        move || Peers::load(&dir, &fingerprint)
     };
     let web = async {
         let mut pages = tokio::task::JoinSet::new();
@@ -298,7 +288,7 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
         }
     };
     tokio::select! {
-        served = transfer::serve(id, load, addr.parse().context("bad --bind/--port")?, out.clone(), |msg| println!("{msg}")) => served,
+        served = transfer::serve_mesh(id, dir, addr.parse().context("bad --bind/--port")?, out.clone(), |msg| println!("{msg}")) => served,
         served = web => served,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }

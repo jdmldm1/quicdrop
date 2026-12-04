@@ -5,7 +5,7 @@
 //! progress comes through callbacks, and nothing prints or reads the terminal.
 
 use anyhow::{ensure, Context, Result};
-use quicdrop_core::{identity, net, pair, transfer, Identity, Peers, DEFAULT_PORT, PAIR_PORT};
+use quicdrop_core::{identity, pair, transfer, Identity, Peers, PAIR_PORT};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
@@ -19,8 +19,6 @@ pub struct PeerInfo {
     pub name: String,
     pub fingerprint: String,
     pub addr: Option<String>,
-    /// True if it comes from the shared devices file rather than being paired directly.
-    pub from_devices_file: bool,
 }
 
 /// Overall progress of one `send`.
@@ -82,7 +80,7 @@ impl Node {
 
     pub fn peers(&self) -> Result<Vec<PeerInfo>> {
         let peers = Peers::load(&self.dir, &self.id.fingerprint)?;
-        Ok(peers.all().into_iter().map(|(name, p, shared)| PeerInfo { name: name.into(), fingerprint: p.fingerprint.clone(), addr: p.addr.clone(), from_devices_file: shared }).collect())
+        Ok(peers.all().into_iter().map(|(name, p)| PeerInfo { name: name.into(), fingerprint: p.fingerprint.clone(), addr: p.addr.clone() }).collect())
     }
 
     /// Pair with a device by hand (a pairing code is easier; see [`Node::pairing_code`]).
@@ -128,8 +126,7 @@ impl Node {
     /// Listen for files from paired devices. The device list is re-read while running.
     pub fn start_receiver(&self, out_dir: PathBuf, bind: SocketAddr, log: impl Fn(String) + Send + Sync + 'static) -> Receiver {
         let (id, dir) = (self.id.clone(), self.dir.clone());
-        let load = { let (dir, fp) = (dir, id.fingerprint.clone()); move || Peers::load(&dir, &fp) };
-        Receiver { task: tokio::spawn(async move { transfer::serve(&id, load, bind, out_dir, log).await }) }
+        Receiver { task: tokio::spawn(async move { transfer::serve_mesh(&id, &dir, bind, out_dir, log).await }) }
     }
 
     /// Send files and folders to a paired device, several at a time. `addr` overrides the saved address.
@@ -137,10 +134,9 @@ impl Node {
     pub async fn send(&self, peer: &str, paths: &[PathBuf], addr: Option<&str>, parallel: usize, on_progress: impl Fn(Progress) + Send + Sync + 'static) -> Result<Progress> {
         let peers = Peers::load(&self.dir, &self.id.fingerprint)?;
         let peer = peers.get(peer).with_context(|| format!("unknown device {peer}; pair first"))?;
-        let addr = addr.map(String::from).or_else(|| peer.addr.clone()).context("no address for this device")?;
         let items = transfer::collect(paths)?;
         ensure!(!items.is_empty(), "nothing to send");
-        let conn = transfer::connect(&self.id, &peer.fingerprint, net::resolve(&addr, DEFAULT_PORT).await?).await?;
+        let conn = transfer::connect_peer(&self.id, peer, addr).await?;
 
         let total: u64 = items.iter().map(|i| i.size).sum();
         let files = items.len();

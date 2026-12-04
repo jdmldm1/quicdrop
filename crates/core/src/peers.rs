@@ -1,3 +1,4 @@
+use crate::{mesh::Mesh, syncstate};
 use anyhow::{bail, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
@@ -5,8 +6,18 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer {
     pub fingerprint: String,
-    /// `host` or `host:port` (a tailnet IP or MagicDNS name).
+    /// Preferred `host` or `host:port` (a Tailscale or LAN address, or a name).
     pub addr: Option<String>,
+    /// Further addresses to try if `addr` does not answer.
+    #[serde(default)]
+    pub alt: Vec<String>,
+}
+
+impl Peer {
+    /// Every address to try, best first.
+    pub fn addresses(&self) -> Vec<&str> {
+        self.addr.iter().chain(&self.alt).map(String::as_str).collect()
+    }
 }
 
 /// Trusted fingerprint -> device name.
@@ -57,63 +68,102 @@ pub fn parse_devices(text: &str, own_fingerprint: &str) -> Result<BTreeMap<Strin
         let Some(fp) = fields.next() else { bail!("line {}: expected `name fingerprint [address]`", n + 1) };
         let fingerprint = normalize(fp)?;
         if fingerprint != own_fingerprint {
-            peers.insert(name.to_string(), Peer { fingerprint, addr: fields.next().map(String::from) });
+            peers.insert(name.to_string(), Peer { fingerprint, addr: fields.next().map(String::from), alt: Vec::new() });
         }
     }
     Ok(peers)
 }
 
-/// Paired devices: hand-added ones (`peers.json`) plus those in the shared devices file.
-/// A hand-added entry wins over a file entry with the same name.
+/// Paired devices: everything in the replicated device list ([`crate::mesh`]). Entries from an old
+/// `peers.json` or from a `devices.txt` are brought into that list once, then it is the only source.
 pub struct Peers {
-    own: BTreeMap<String, Peer>,
-    shared: BTreeMap<String, Peer>,
-    path: PathBuf,
+    mesh: Mesh,
+    dir: PathBuf,
+    own: String,
+    view: BTreeMap<String, Peer>,
 }
 
 impl Peers {
-    /// A missing or malformed devices file is an error, so a typo is never silently ignored.
+    /// A malformed devices file is an error, so a typo is never silently ignored. A missing one is
+    /// fine once the mesh knows other devices (it was only ever a way to get them in).
     pub fn load(dir: &Path, own_fingerprint: &str) -> Result<Self> {
-        let path = dir.join("peers.json");
-        let shared = match devices_file(dir)? {
-            Some(f) => parse_devices(&std::fs::read_to_string(&f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?, own_fingerprint)?,
-            None => BTreeMap::new(),
-        };
-        Ok(Self { own: read_json::<PeersFile>(&path)?.peers, shared, path })
+        let mut mesh = Mesh::load(dir)?;
+        let mut dirty = false;
+
+        let legacy = dir.join("peers.json");
+        if legacy.exists() {
+            for (name, p) in read_json::<PeersFile>(&legacy)?.peers {
+                if let Ok(fp) = normalize(&p.fingerprint) {
+                    mesh.seed(&fp, &name, p.addr.into_iter().collect());
+                }
+            }
+            let _ = std::fs::rename(&legacy, dir.join("peers.json.migrated"));
+            dirty = true;
+        }
+        if let Some(file) = devices_file(dir)? {
+            match std::fs::read_to_string(&file) {
+                Ok(text) => {
+                    for (name, p) in parse_devices(&text, own_fingerprint)? {
+                        dirty |= mesh.seed(&p.fingerprint, &name, p.addr.into_iter().collect());
+                    }
+                }
+                Err(e) if mesh.is_empty() => return Err(anyhow::anyhow!("{}: {e}", file.display())),
+                Err(_) => {}
+            }
+        }
+        if dirty {
+            let _ = mesh.save(dir); // a read-only config dir still works for this run
+        }
+        let mut peers = Self { mesh, dir: dir.to_path_buf(), own: own_fingerprint.to_string(), view: BTreeMap::new() };
+        peers.rebuild();
+        Ok(peers)
     }
 
-    /// Persist hand-added peers only; devices-file entries stay in that file.
+    fn rebuild(&mut self) {
+        let mut view = BTreeMap::new();
+        for e in self.mesh.entries.values().filter(|e| !e.removed && e.fingerprint != self.own) {
+            let name = if view.contains_key(&e.name) { format!("{}-{}", e.name, &e.fingerprint[..4]) } else { e.name.clone() };
+            view.insert(name, Peer { fingerprint: e.fingerprint.clone(), addr: e.addrs.first().cloned(), alt: e.addrs.iter().skip(1).cloned().collect() });
+        }
+        self.view = view;
+    }
+
+    /// Persist changes; they reach the other devices at their next sync.
     pub fn save(&self) -> Result<()> {
-        write_json(&self.path, &PeersFile { peers: self.own.clone() })
+        self.mesh.save(&self.dir)
     }
 
     pub fn add(&mut self, name: &str, fingerprint: &str, addr: Option<String>) -> Result<()> {
-        self.own.insert(name.into(), Peer { fingerprint: normalize(fingerprint)?, addr });
+        let fingerprint = normalize(fingerprint)?;
+        self.mesh.upsert(&fingerprint, name, addr.map(|a| vec![a]), syncstate::now());
+        self.rebuild();
         Ok(())
     }
 
+    /// Remove a device here and, once synced, on every device.
     pub fn remove(&mut self, name: &str) -> bool {
-        self.own.remove(name).is_some()
+        let Some(fingerprint) = self.view.get(name).map(|p| p.fingerprint.clone()) else { return false };
+        self.mesh.tombstone(&fingerprint, syncstate::now());
+        self.rebuild();
+        true
     }
 
     /// The name a device is known by here, if it is paired.
     pub fn name_of(&self, fingerprint: &str) -> Option<&str> {
-        self.all().into_iter().find(|(_, p, _)| p.fingerprint == fingerprint).map(|(name, _, _)| name)
+        self.all().into_iter().find(|(_, p)| p.fingerprint == fingerprint).map(|(name, _)| name)
     }
 
     pub fn get(&self, name: &str) -> Option<&Peer> {
-        self.own.get(name).or_else(|| self.shared.get(name))
+        self.view.get(name)
     }
 
-    /// Every peer as (name, peer, comes_from_devices_file).
-    pub fn all(&self) -> Vec<(&str, &Peer, bool)> {
-        let own = self.own.iter().map(|(n, p)| (n.as_str(), p, false));
-        let shared = self.shared.iter().filter(|(n, _)| !self.own.contains_key(*n)).map(|(n, p)| (n.as_str(), p, true));
-        own.chain(shared).collect()
+    /// Every paired device as (name, peer).
+    pub fn all(&self) -> Vec<(&str, &Peer)> {
+        self.view.iter().map(|(n, p)| (n.as_str(), p)).collect()
     }
 
     pub fn trust_map(&self) -> TrustMap {
-        self.all().into_iter().map(|(name, p, _)| (p.fingerprint.clone(), name.to_string())).collect()
+        self.all().into_iter().map(|(name, p)| (p.fingerprint.clone(), name.to_string())).collect()
     }
 }
 
@@ -143,24 +193,46 @@ mod tests {
     }
 
     #[test]
-    fn hand_added_peers_win_and_only_they_are_saved() {
+    fn devices_file_and_old_peers_json_are_imported_once_into_the_mesh() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("devices.txt");
         std::fs::write(&file, format!("shiloh {A} 1.1.1.1\n")).unwrap();
-        set_devices_file(dir.path(), Some(file)).unwrap();
+        set_devices_file(dir.path(), Some(file.clone())).unwrap();
+        std::fs::write(dir.path().join("peers.json"), format!(r#"{{"peers":{{"phone":{{"fingerprint":"{B}","addr":"2.2.2.2"}}}}}}"#)).unwrap();
 
-        let mut peers = Peers::load(dir.path(), "me").unwrap();
+        let peers = Peers::load(dir.path(), "me").unwrap();
         assert_eq!(peers.get("shiloh").unwrap().addr.as_deref(), Some("1.1.1.1"));
-        peers.add("shiloh", B, Some("2.2.2.2".into())).unwrap();
-        peers.add("phone", A, None).unwrap();
-        peers.save().unwrap();
+        assert_eq!(peers.get("phone").unwrap().addr.as_deref(), Some("2.2.2.2"));
+        assert!(dir.path().join("peers.json.migrated").exists() && !dir.path().join("peers.json").exists());
 
+        std::fs::remove_file(&file).unwrap();
+        let again = Peers::load(dir.path(), "me").unwrap();
+        assert_eq!(again.all().len(), 2, "the file is no longer needed once imported");
+    }
+
+    #[test]
+    fn removing_a_device_sticks_even_though_the_old_file_still_lists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("devices.txt");
+        std::fs::write(&file, format!("shiloh {A}\n")).unwrap();
+        set_devices_file(dir.path(), Some(file)).unwrap();
+        let mut peers = Peers::load(dir.path(), "me").unwrap();
+        assert!(peers.remove("shiloh"));
+        peers.save().unwrap();
+        assert!(Peers::load(dir.path(), "me").unwrap().all().is_empty());
+    }
+
+    #[test]
+    fn added_devices_persist_and_clashing_names_stay_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut peers = Peers::load(dir.path(), "me").unwrap();
+        peers.add("laptop", A, Some("10.0.0.2".into())).unwrap();
+        peers.add("laptop", B, None).unwrap();
+        peers.save().unwrap();
         let reloaded = Peers::load(dir.path(), "me").unwrap();
-        assert_eq!(reloaded.get("shiloh").unwrap().fingerprint, B, "manual entry shadows the shared one");
         assert_eq!(reloaded.all().len(), 2);
-        assert_eq!(reloaded.name_of(A), Some("phone"));
         assert_eq!(reloaded.trust_map().len(), 2);
-        assert!(!std::fs::read_to_string(dir.path().join("peers.json")).unwrap().contains("1.1.1.1"));
+        assert_eq!(reloaded.name_of(A).map(|n| n.starts_with("laptop")), Some(true));
     }
 
     #[test]

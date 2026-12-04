@@ -98,6 +98,38 @@ impl Cidr {
     }
 }
 
+/// This device's Tailscale IPv4 address, if the `tailscale` command exists and is connected.
+pub fn tailscale_ip() -> Option<String> {
+    let out = std::process::Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
+    let ip = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
+    ip.parse::<std::net::Ipv4Addr>().ok().map(|_| ip)
+}
+
+/// The address of the interface this device would use to reach other machines on its network.
+/// Opening a UDP socket "towards" an address sends nothing; it only makes the OS pick a route.
+pub fn lan_ip() -> Option<String> {
+    for probe in ["192.0.2.1:9", "10.255.255.254:9", "192.168.255.254:9"] {
+        let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else { continue };
+        if socket.connect(probe).is_err() {
+            continue;
+        }
+        if let Ok(addr) = socket.local_addr() {
+            if !addr.ip().is_unspecified() && !addr.ip().is_loopback() {
+                return Some(addr.ip().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Addresses other devices can try to reach this one on, best first: Tailscale (stable) if present,
+/// then the local network address. Works with no Tailscale at all.
+pub fn local_addrs() -> Vec<String> {
+    let mut addrs: Vec<String> = tailscale_ip().into_iter().chain(lan_ip()).collect();
+    addrs.dedup();
+    addrs
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

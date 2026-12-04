@@ -24,7 +24,7 @@ const CHUNK: usize = 1 << 20;
 const MAX_MSG: usize = 64 * 1024;
 const MAX_DEPTH: usize = 64;
 
-type Log = Arc<dyn Fn(String) + Send + Sync>;
+pub(crate) type Log = Arc<dyn Fn(String) + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -48,10 +48,14 @@ pub(crate) async fn write_msg(tx: &mut SendStream, msg: &impl Serialize) -> Resu
 }
 
 pub(crate) async fn read_msg<T: DeserializeOwned>(rx: &mut RecvStream) -> Result<T> {
+    read_msg_max(rx, MAX_MSG).await
+}
+
+pub(crate) async fn read_msg_max<T: DeserializeOwned>(rx: &mut RecvStream, max: usize) -> Result<T> {
     let mut len = [0u8; 4];
     rx.read_exact(&mut len).await?;
     let len = u32::from_be_bytes(len) as usize;
-    ensure!(len <= MAX_MSG, "oversized message");
+    ensure!(len <= max, "oversized message");
     let mut json = vec![0u8; len];
     rx.read_exact(&mut json).await?;
     Ok(serde_json::from_slice(&json)?)
@@ -118,6 +122,25 @@ pub async fn resolve(addr: &str) -> Result<SocketAddr> {
 /// Connect to a paired peer; fails unless it presents `peer_fingerprint`.
 pub async fn connect(id: &Identity, peer_fingerprint: &str, addr: SocketAddr) -> Result<Connection> {
     connect_alpn(id, peer_fingerprint, addr, crate::ALPNS).await
+}
+
+/// Connect to a paired device, trying each of its saved addresses in turn (or just `addr`, if given).
+pub async fn connect_peer(id: &Identity, peer: &crate::Peer, addr: Option<&str>) -> Result<Connection> {
+    let addrs: Vec<String> = match addr {
+        Some(a) => vec![a.to_string()],
+        None => peer.addresses().into_iter().map(String::from).collect(),
+    };
+    ensure!(!addrs.is_empty(), "no address known for this device; pass one explicitly");
+    let mut last = anyhow::anyhow!("no address");
+    for a in addrs {
+        let attempt = async { connect(id, &peer.fingerprint, net::resolve(&a, crate::DEFAULT_PORT).await?).await };
+        match tokio::time::timeout(Duration::from_secs(8), attempt).await {
+            Ok(Ok(conn)) => return Ok(conn),
+            Ok(Err(e)) => last = e.context(a),
+            Err(_) => last = anyhow::anyhow!("{a}: timed out"),
+        }
+    }
+    Err(last)
 }
 
 /// As [`connect`], offering only the given protocols.
@@ -256,12 +279,36 @@ pub async fn serve(
     served
 }
 
+/// [`serve`], plus the device-list mesh: this device answers other devices' list exchanges and,
+/// every 30 seconds, swaps lists with the devices it is paired with (see [`crate::mesh`]). The
+/// device list is read from `dir`, so pairing or removing a device takes effect without a restart.
+pub async fn serve_mesh(id: &Identity, dir: &Path, bind: SocketAddr, out_dir: PathBuf, log: impl Fn(String) + Send + Sync + 'static) -> Result<()> {
+    let load = {
+        let (dir, fp) = (dir.to_path_buf(), id.fingerprint.clone());
+        move || Peers::load(&dir, &fp)
+    };
+    let trust: Trust = Arc::new(RwLock::new(load()?.trust_map()));
+    let endpoint = Endpoint::server(tls::server_config(id, trust.clone())?, bind)?;
+    let log: Log = Arc::new(log);
+    let reload = tokio::spawn(reload_peers(load, trust.clone(), log.clone()));
+    let sync = tokio::spawn(crate::mesh::sync_loop(id.clone(), dir.to_path_buf(), log.clone()));
+    let served = run_with(endpoint, trust, out_dir, log, Some(crate::mesh::Ctx { dir: dir.to_path_buf(), own: id.fingerprint.clone() })).await;
+    reload.abort();
+    sync.abort();
+    served
+}
+
 /// The accept loop of [`serve`], on an endpoint you built (with a config from [`tls::server_config`]).
 pub async fn run(endpoint: Endpoint, trust: Trust, out_dir: PathBuf, log: Log) -> Result<()> {
+    run_with(endpoint, trust, out_dir, log, None).await
+}
+
+/// [`run`], also answering device-list exchanges if `mesh` is given.
+pub(crate) async fn run_with(endpoint: Endpoint, trust: Trust, out_dir: PathBuf, log: Log, mesh: Option<crate::mesh::Ctx>) -> Result<()> {
     tokio::fs::create_dir_all(&out_dir).await?;
     log(format!("listening on {} -> {} ({} paired devices)", endpoint.local_addr()?, out_dir.display(), trust.read().unwrap().len()));
     while let Some(incoming) = endpoint.accept().await {
-        tokio::spawn(handle_connection(incoming, trust.clone(), out_dir.clone(), log.clone()));
+        tokio::spawn(handle_connection(incoming, trust.clone(), out_dir.clone(), log.clone(), mesh.clone()));
     }
     Ok(())
 }
@@ -281,12 +328,22 @@ async fn reload_peers(load: impl Fn() -> Result<Peers>, trust: Trust, log: Log) 
     }
 }
 
-async fn handle_connection(incoming: quinn::Incoming, trust: Trust, out_dir: PathBuf, log: Log) {
+async fn handle_connection(incoming: quinn::Incoming, trust: Trust, out_dir: PathBuf, log: Log, mesh: Option<crate::mesh::Ctx>) {
     let conn = match incoming.await {
         Ok(conn) => conn,
         Err(e) => return log(format!("rejected connection: {e}")),
     };
     let who = tls::peer_fingerprint(&conn).and_then(|fp| trust.read().unwrap().get(&fp).cloned()).unwrap_or_else(|| "unknown".into());
+    if crate::mesh::wants(&conn) {
+        if let Some(ctx) = mesh {
+            match crate::mesh::serve_conn(conn, &ctx).await {
+                Ok(0) => {}
+                Ok(n) => log(format!("device list: {n} update(s) from {who}")),
+                Err(e) => log(format!("device list exchange with {who} failed: {e:#}")),
+            }
+        }
+        return;
+    }
     let v2 = tls::protocol_version(&conn) >= 2;
     log(format!("{who} connected (protocol v{})", if v2 { 2 } else { 1 }));
     while let Ok((tx, rx)) = conn.accept_bi().await {

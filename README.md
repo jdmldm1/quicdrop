@@ -1,7 +1,8 @@
 # QuicDrop
 
 Fast device-to-device file transfer over QUIC (Quinn), for Windows, Linux, Android and iOS.
-Devices reach each other over Tailscale; QuicDrop adds its own pinned-certificate mutual TLS on top.
+Devices reach each other over Tailscale or any ordinary network (an office LAN works, no Tailscale needed);
+QuicDrop adds its own pinned-certificate mutual TLS on top.
 The command is `qd`.
 
 ## Try it
@@ -12,17 +13,15 @@ cargo build --release          # binary: target/release/qd
 # on each device
 qd id                          # prints this device's fingerprint
 
-# auto-pair with everyone in devices.txt (set once; the file is re-read live)
-qd devices set path/to/devices.txt
-qd sync                        # git pull, to pick up newly added devices
-
-# or pair with a QR code (no fingerprints to copy; see "Pairing" below)
+# pair with a QR code (no fingerprints to copy; see "Pairing" below)
 qd pair                        # on one device: shows a QR code and waits
 qd pair 'quicdrop://pair?...'  # on the other: paste the link it printed
+# that is all: the new device is shared with every other device automatically (see "The device mesh")
 
 qd recv --out ~/Downloads      # receiver (UDP 4455)
 qd send bethel photo.jpg video.mp4 ~/Pictures/trip   # files and whole folders
-qd status                      # who you are paired with, and whether the device-list sync is healthy
+qd status                      # who you are paired with, this device's addresses, and whether the list is syncing
+qd peer rm laptop              # remove a device here and on every other device
 ```
 
 `qd send` sends up to 4 files at once (`--parallel N`) and resumes an interrupted file where it stopped.
@@ -36,6 +35,27 @@ reached the right machine, plus a one-time secret, so this device knows the join
 sides then trust each other. The secret works once; five wrong guesses stop the wait. Treat the code
 like a password until it is used. (Manual pairing with `qd peer add name fingerprint --addr host` still works.)
 
+## The device mesh (no shared file, no git)
+
+Every device keeps a list of the devices it trusts (`mesh.json` in its config folder) and swaps it with
+its paired devices over QuicDrop itself, every 30 seconds while `qd recv` runs (and right after a
+pairing; `qd sync` does it on demand). Per device the newest entry wins, so the lists converge. So you
+pair a new device with **any one** existing device, and it is trusted by all of them within about half a
+minute. `qd peer rm <name>` removes a device everywhere (the removal spreads the same way).
+
+Each device announces the addresses it can be reached on (Tailscale and/or its LAN address), and `qd send`
+tries them in turn, so Tailscale is optional. Trust is **transitive**: whoever you pair with can bring in
+further devices, so pair only with devices you trust, and remove a lost one with `qd peer rm`. Nothing
+about who is trusted lives in source control. An old `devices.txt` or `peers.json` is imported once
+(`qd devices set <file>` still works for that) and is not needed afterwards.
+
+**Without Tailscale (an office network):** it just works on one subnet; `qd pair` puts the LAN address in
+the code. The installers open the ports to your own subnet as well as Tailscale (Windows: `-AllowFrom Any`
+for several subnets; Linux: allow UDP 4455 in your firewall). The upload web page is off unless you turn it on:
+`QD_HTTP_BIND=<ip>:4456` (Linux) or `-Http <ip>:4456` (Windows). Peers must be able to reach each other's
+UDP 4455 directly (QUIC, no relay), and a device's address should be stable, such as a DHCP reservation;
+if it changes the device announces the new one at its next sync.
+
 ## Run the receiver at all times
 
 Receives into `~/quicdrop/received` (UDP 4455), starts at boot, restarts if it dies.
@@ -46,19 +66,17 @@ cargo build --release && sudo packaging/linux/install.sh      # logs: journalctl
 ```
 ```powershell
 # Windows (elevated PowerShell): a Scheduled Task running as you, not a Windows Service,
-# so it uses the same identity as devices.txt. Opens UDP 4455 and TCP 4456 to Tailscale addresses only.
+# so it keeps the identity you paired with. Opens UDP 4455, 4457 and TCP 4456 to Tailscale and your own subnet.
 cargo build --release; .\packaging\windows\install.ps1      # log: %LOCALAPPDATA%\quicdrop\receiver.log
 ```
-The installers open UDP 4455, TCP 4456 and UDP 4457 to Tailscale addresses only, and also set up a timer (systemd timer / scheduled task) that runs `qd sync` every 5 minutes,
-so devices added to `devices.txt` are trusted shortly after they push. This needs `qd devices set` to have
-been run first. Every sync prints which devices it started or stopped trusting (`+ now trusting ...`), and
-`qd status` shows when the last sync succeeded or what it is failing with. Because the pull decides who may send
-files to this machine, keep that repo private and limit who can push to it. Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
+The device list syncs inside the receiver (see "The device mesh"), so the old 5-minute `qd sync` timer is gone and the
+installers remove it. `qd status` shows when the last sync reached another device. Upgrade by rebuilding and
+re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
 Both installers put `qd` on your PATH (`/usr/local/bin` on Linux, your user PATH on Windows; open a new terminal after the first Windows install).
 
 **Upgrading from the old name (`quickdrop`):** just re-run the installer. It removes the old services and
 binary and moves the old config and received-files folders over, so the device keeps its identity and
-fingerprint and `devices.txt` stays valid.
+fingerprint.
 
 ## Upload page (any browser)
 
@@ -95,8 +113,8 @@ you can fill by importing `devices.txt` or adding a device by hand. Requires And
 .\packaging\android\build.ps1      # -> android\app\build\outputs\apk\debug\app-debug.apk
 adb install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
-To pair: open the app, copy its fingerprint, add it to `devices.txt` (name, fingerprint, tailnet address) and push;
-on the phone import the updated `devices.txt` (there is no `git` on Android, so re-import after changes).
+To pair: open the app, copy its fingerprint and add it on any other device with `qd peer add phone <fingerprint> --addr <phone ip>`;
+the phone learns the rest of the mesh by itself while its receiver runs.
 Not done yet: sending whole folders, a progress bar, and a release signing config.
 
 ## Design
