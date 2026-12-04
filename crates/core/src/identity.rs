@@ -16,9 +16,15 @@ pub fn fingerprint_of(cert: &CertificateDer<'_>) -> String {
     format!("{:x}", Sha256::digest(cert.as_ref()))
 }
 
-/// `~/.config/quickdrop` (or the platform equivalent).
+/// `~/.config/quicdrop` (or the platform equivalent). A pre-rename `quickdrop` folder is moved
+/// over, so existing devices keep their identity and their fingerprint does not change.
 pub fn default_dir() -> Result<PathBuf> {
-    Ok(dirs::config_dir().context("no config directory on this platform")?.join("quickdrop"))
+    let base = dirs::config_dir().context("no config directory on this platform")?;
+    let (dir, old) = (base.join("quicdrop"), base.join("quickdrop"));
+    if !dir.exists() && old.exists() {
+        std::fs::rename(&old, &dir)?;
+    }
+    Ok(dir)
 }
 
 impl Identity {

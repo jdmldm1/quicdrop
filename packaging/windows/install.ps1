@@ -1,36 +1,52 @@
 <#
 .SYNOPSIS
-  Install quickdrop as a background receiver that starts at boot and restarts if it stops.
+  Install QuicDrop (qd) as a background receiver that starts at boot and restarts if it stops.
 .DESCRIPTION
   Run from an elevated PowerShell, from the repo, after `cargo build --release`:
       .\packaging\windows\install.ps1
-  Receives into %USERPROFILE%\quickdrop\received on UDP 4455.
+  Receives into %USERPROFILE%\quicdrop\received on UDP 4455.
 
   This is a Scheduled Task, not a Windows Service. A plain console program cannot be a
   service without a wrapper, and a service runs as SYSTEM, which would use a different
   identity (certificate) than the one listed in devices.txt. The task runs as YOU.
 #>
-param([string]$Out = (Join-Path $env:USERPROFILE 'quickdrop\received'))
+param([string]$Out = (Join-Path $env:USERPROFILE 'quicdrop\received'))
 $ErrorActionPreference = 'Stop'
 
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { throw 'Run this from an elevated (Administrator) PowerShell.' }
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$built = Join-Path $repo 'target\release\quickdrop.exe'
+$built = Join-Path $repo 'target\release\qd.exe'
 if (-not (Test-Path $built)) { throw "Build first: cargo build --release  (missing $built)" }
 
-$taskName = 'quickdrop-receiver'
-$binDir = Join-Path $env:LOCALAPPDATA 'quickdrop\bin'
-$exe = Join-Path $binDir 'quickdrop.exe'
-$cfg = Join-Path $env:APPDATA 'quickdrop'      # resolved now, as you, and passed explicitly
-$log = Join-Path $env:LOCALAPPDATA 'quickdrop\receiver.log'
+$taskName = 'quicdrop-receiver'
+$binDir = Join-Path $env:LOCALAPPDATA 'quicdrop\bin'
+$exe = Join-Path $binDir 'qd.exe'
+$cfg = Join-Path $env:APPDATA 'quicdrop'      # resolved now, as you, and passed explicitly
+$log = Join-Path $env:LOCALAPPDATA 'quicdrop\receiver.log'
+
+# Upgrading from the pre-rename "quickdrop": remove its tasks, processes and files, and carry the
+# identity (so the fingerprint is unchanged) and the received files over.
+foreach ($old in 'quickdrop-receiver', 'quickdrop-sync') {
+    if (Get-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $old -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $old -Confirm:$false
+    }
+}
+Get-Process quickdrop -ErrorAction SilentlyContinue | Stop-Process -Force
+$oldCfg = Join-Path $env:APPDATA 'quickdrop'
+$oldOut = Join-Path $env:USERPROFILE 'quickdrop'
+$newOut = Join-Path $env:USERPROFILE 'quicdrop'
+if ((Test-Path $oldCfg) -and -not (Test-Path $cfg)) { Move-Item $oldCfg $cfg }
+if ((Test-Path $oldOut) -and -not (Test-Path $newOut)) { Move-Item $oldOut $newOut }
+Remove-Item (Join-Path $env:LOCALAPPDATA 'quickdrop') -Recurse -Force -ErrorAction SilentlyContinue
 
 # Stop a running copy so the binary can be replaced (re-running this script upgrades).
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 }
-Get-Process quickdrop -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process qd -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force $binDir, $Out | Out-Null
 Copy-Item $built $exe -Force
 & $exe --config-dir $cfg id | Out-Null          # make sure the identity exists
@@ -51,17 +67,19 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
 # Inbound UDP 4455 (transfers) and TCP 4456 (upload page), only from Tailscale addresses.
-Get-NetFirewallRule -DisplayName 'quickdrop' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+foreach ($name in 'quickdrop', 'QuicDrop') {
+    Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+}
 foreach ($rule in @(@('UDP', 4455), @('TCP', 4456))) {
-    New-NetFirewallRule -DisplayName 'quickdrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
+    New-NetFirewallRule -DisplayName 'QuicDrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
         -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
 }
 
-# Keep the shared devices file fresh: `quickdrop sync` (git pull) every 5 minutes.
+# Keep the shared devices file fresh: `qd sync` (git pull) every 5 minutes.
 # The receiver re-reads the file itself, so new devices are trusted seconds after the pull.
 # This one runs as you while you are logged in (not S4U): git needs your saved GitHub
 # credentials, which Windows only unlocks in a real logon session.
-$syncTask = 'quickdrop-sync'
+$syncTask = 'quicdrop-sync'
 $devices = (& $exe --config-dir $cfg devices show) -join ''
 if ($devices -match '^[A-Za-z]:\\|^\\\\') {
     $syncCmd = "& '$exe' --config-dir '$cfg' sync *>> '$log'"
@@ -75,7 +93,7 @@ if ($devices -match '^[A-Za-z]:\\|^\\\\') {
     Write-Host "Device list: pulled from $(Split-Path $devices) every 5 minutes (task $syncTask)"
 } else {
     Unregister-ScheduledTask -TaskName $syncTask -Confirm:$false -ErrorAction SilentlyContinue
-    Write-Host "No devices file set, so no sync task. Run: quickdrop devices set <devices.txt>, then re-run this script."
+    Write-Host "No devices file set, so no sync task. Run: qd devices set <devices.txt>, then re-run this script."
 }
 
 Start-ScheduledTask -TaskName $taskName

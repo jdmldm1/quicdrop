@@ -12,7 +12,7 @@ use axum::{
     Router,
 };
 use futures_util::StreamExt;
-use quickdrop_core::transfer::{sanitize, unique_path};
+use quicdrop_core::transfer::{sanitize, unique_path};
 use std::{
     net::SocketAddr,
     path::PathBuf,
@@ -25,6 +25,15 @@ struct Ctx {
     out: PathBuf,
     uploads: AtomicU64,
     log: Box<dyn Fn(String) + Send + Sync>,
+    /// The page with this device's name filled in.
+    page: String,
+}
+
+/// This device's name for the page heading; only plain characters, so it is safe in HTML.
+fn hostname() -> String {
+    let name = std::env::var("COMPUTERNAME").ok().or_else(|| std::fs::read_to_string("/etc/hostname").ok()).unwrap_or_default();
+    let name: String = name.trim().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ')).collect();
+    if name.is_empty() { "this device".into() } else { name }
 }
 
 /// Serve the upload page on `addr` until an error. If the address is not available yet
@@ -43,16 +52,16 @@ pub async fn serve(addr: SocketAddr, out: PathBuf, log: impl Fn(String) + Send +
     let app = Router::new()
         .route("/", get(page))
         .route("/upload/{name}", put(upload))
-        .with_state(Arc::new(Ctx { out, uploads: AtomicU64::new(0), log: Box::new(log) }));
+        .with_state(Arc::new(Ctx { out, uploads: AtomicU64::new(0), log: Box::new(log), page: include_str!("page.html").replace("{{HOST}}", &hostname()) }));
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-async fn page() -> impl IntoResponse {
+async fn page(State(ctx): State<Arc<Ctx>>) -> impl IntoResponse {
     let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'";
     (
         [(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp)), (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
-        Html(include_str!("page.html")),
+        Html(ctx.page.clone()),
     )
 }
 

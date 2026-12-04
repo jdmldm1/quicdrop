@@ -85,7 +85,7 @@ pub async fn connect(id: &Identity, peer_fingerprint: &str, addr: SocketAddr) ->
     let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
     let mut endpoint = Endpoint::client(bind.parse()?)?;
     endpoint.set_default_client_config(tls::client_config(id, peer_fingerprint)?);
-    endpoint.connect(addr, "quickdrop")?.await.context("connecting (is the peer running `recv`, and paired with this device?)")
+    endpoint.connect(addr, "quickdrop")?.await.context("connecting (is the peer running `qd recv`, and paired with this device?)")
 }
 
 /// Send one file over `conn`, calling `progress(done, total)` as bytes move.

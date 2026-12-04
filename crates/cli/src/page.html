@@ -1,49 +1,191 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>quickdrop</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>QuicDrop · {{HOST}}</title>
 <style>
-  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
-  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
-  #zone { border: 2px dashed #888; border-radius: 12px; padding: 2.5rem 1rem; text-align: center; cursor: pointer; }
-  #zone.over { border-color: #2a7; background: #2a72; }
-  .row { margin: .8rem 0; } .row span { word-break: break-all; }
-  progress { width: 100%; height: .6rem; } .ok { color: #2a7; } .err { color: #d33; }
+  :root {
+    color-scheme: light dark;
+    --bg: #eef1f8; --card: #ffffff; --text: #0f172a; --muted: #64748b; --line: #e2e8f0;
+    --accent: #4f46e5; --accent2: #06b6d4; --ok: #16a34a; --err: #dc2626;
+    --glow: #4f46e522; --shadow: 0 1px 2px #0f172a12, 0 10px 30px #0f172a0f;
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1220; --card: #131c2e; --text: #e8edf7; --muted: #8b99b3; --line: #243049;
+      --accent: #818cf8; --accent2: #22d3ee; --ok: #4ade80; --err: #f87171;
+      --glow: #818cf833; --shadow: 0 1px 2px #0008, 0 10px 30px #0006;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    background: radial-gradient(60rem 30rem at 50% -10rem, var(--glow), transparent), var(--bg);
+    padding: max(1.5rem, env(safe-area-inset-top)) 1rem max(2rem, env(safe-area-inset-bottom));
+  }
+  main { max-width: 38rem; margin: 0 auto; }
+
+  header { display: flex; align-items: center; gap: .8rem; margin-bottom: 1.5rem; }
+  .mark { display: block; width: 2.6rem; height: 2.6rem; flex: none; overflow: visible; }
+  h1 { margin: 0; font-size: 1.6rem; letter-spacing: -.02em; line-height: 1.1; }
+  h1 b { background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  header p { margin: .1rem 0 0; color: var(--muted); font-size: .92rem; }
+  header p strong { color: var(--text); font-weight: 600; }
+
+  #zone {
+    display: block; width: 100%; font: inherit; color: inherit; text-align: center; cursor: pointer;
+    background: var(--card); border: 2px dashed var(--line); border-radius: 20px; box-shadow: var(--shadow);
+    padding: 2.6rem 1rem; transition: transform .15s, border-color .15s, background .15s;
+  }
+  #zone:hover, #zone:focus-visible { border-color: var(--accent); outline: none; }
+  #zone.over { border-color: var(--accent2); background: color-mix(in srgb, var(--accent2) 10%, var(--card)); transform: scale(1.015); }
+  #zone svg { width: 3rem; height: 3rem; color: var(--accent); margin-bottom: .6rem; transition: transform .2s; }
+  #zone.over svg { transform: translateY(6px); }
+  #zone .big { display: block; font-size: 1.15rem; font-weight: 650; }
+  #zone .small { display: block; margin-top: .25rem; color: var(--muted); font-size: .9rem; }
+  .btn {
+    display: inline-block; margin-top: 1rem; padding: .6rem 1.2rem; border-radius: 999px; font-weight: 600; color: #fff;
+    background: linear-gradient(90deg, var(--accent), var(--accent2)); box-shadow: 0 4px 14px var(--glow);
+  }
+
+  #bar { display: none; align-items: center; justify-content: space-between; margin: 1.6rem .2rem .6rem; color: var(--muted); font-size: .9rem; }
+  #bar.on { display: flex; }
+  #bar button { font: inherit; color: var(--accent); background: none; border: 0; cursor: pointer; padding: .2rem .4rem; }
+
+  .file {
+    display: grid; grid-template-columns: 2.6rem 1fr auto; gap: .2rem .8rem; align-items: center;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
+    padding: .8rem; margin-bottom: .6rem; animation: in .25s ease-out;
+  }
+  @keyframes in { from { opacity: 0; transform: translateY(6px); } }
+  .badge {
+    grid-row: span 2; width: 2.6rem; height: 2.6rem; border-radius: 10px; display: grid; place-items: center;
+    font-size: .7rem; font-weight: 700; text-transform: uppercase; color: #fff; background: var(--hue, var(--accent));
+  }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .meta { grid-column: 2 / 4; color: var(--muted); font-size: .82rem; }
+  .state { font-size: 1.2rem; line-height: 1; min-width: 1.4rem; text-align: right; }
+  .track { grid-column: 1 / 4; height: .4rem; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: .3rem; }
+  .fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .2s; }
+  .file.done .fill { background: var(--ok); } .file.fail .fill { background: var(--err); }
+  .file.done .state { color: var(--ok); } .file.fail .state, .file.fail .meta { color: var(--err); }
+  .retry { font: inherit; font-size: .82rem; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0 0 0 .4rem; }
+  .spin { display: inline-block; width: 1rem; height: 1rem; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  footer { margin-top: 2rem; text-align: center; color: var(--muted); font-size: .8rem; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
-<h1>quickdrop</h1>
-<div id="zone">Drop files here, or tap to choose</div>
-<input id="pick" type="file" multiple hidden>
-<div id="list"></div>
+
+<main>
+  <header>
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs>
+      <rect width="48" height="48" rx="13" fill="url(#g)"/>
+      <circle cx="23" cy="22" r="11" fill="none" stroke="#fff" stroke-width="4"/>
+      <path d="M28 28l8 8" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+      <path d="M23 17v10m-4-4l4 4 4-4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div>
+      <h1><b>Quic</b>Drop</h1>
+      <p>Send files to <strong>{{HOST}}</strong></p>
+    </div>
+  </header>
+
+  <button id="zone" type="button">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 16V4m0 12l-4-4m4 4l4-4"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/>
+    </svg>
+    <span class="big">Drop files here</span>
+    <span class="small">or paste an image or file from your clipboard</span>
+    <span class="btn">Choose files</span>
+  </button>
+  <input id="pick" type="file" multiple hidden>
+
+  <div id="bar"><span id="summary"></span><button id="clear" type="button">Clear finished</button></div>
+  <div id="list"></div>
+  <footer>Files are sent straight to {{HOST}} over your private network.</footer>
+</main>
+
 <script>
-  const zone = document.getElementById('zone'), pick = document.getElementById('pick'), list = document.getElementById('list');
-  const queue = []; let active = 0;
+  const $ = id => document.getElementById(id);
+  const zone = $('zone'), pick = $('pick'), list = $('list'), bar = $('bar'), summary = $('summary');
+  const queue = []; let active = 0, sent = 0, sentBytes = 0;
+
+  const size = n => n < 1e3 ? n + ' B' : n < 1e6 ? (n / 1e3).toFixed(0) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(2) + ' GB';
+  const hue = ext => `hsl(${[...ext].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 55% 38%)`;
 
   zone.onclick = () => pick.click();
   pick.onchange = () => { add(pick.files); pick.value = ''; };
   zone.ondragover = e => { e.preventDefault(); zone.classList.add('over'); };
   zone.ondragleave = () => zone.classList.remove('over');
   zone.ondrop = e => { e.preventDefault(); zone.classList.remove('over'); add(e.dataTransfer.files); };
+  document.onpaste = e => {
+    const files = [...(e.clipboardData?.files || [])].map(f =>
+      f.name === 'image.png' ? new File([f], 'pasted-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.png', { type: f.type }) : f);
+    if (files.length) add(files);
+  };
+  $('clear').onclick = () => { list.querySelectorAll('.done, .fail').forEach(el => el.remove()); refresh(); };
+  window.onbeforeunload = () => (active || queue.length) ? 'Uploads are still running.' : undefined;
+  // Dropping a file anywhere else on the page must not make the browser open it.
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('drop', e => e.preventDefault());
 
   function add(files) {
     for (const file of files) {
-      const row = list.appendChild(document.createElement('div')); row.className = 'row';
-      const label = row.appendChild(document.createElement('span')); label.textContent = file.name;
-      const bar = row.appendChild(document.createElement('progress')); bar.max = 1; bar.value = 0;
-      const note = row.appendChild(document.createElement('div'));
-      queue.push({ file, bar, note, label }); next();
+      const ext = (file.name.split('.').pop() || '').slice(0, 4);
+      const el = list.appendChild(document.createElement('div'));
+      el.className = 'file';
+      el.innerHTML = '<div class="badge"></div><div class="name"></div><div class="state"></div><div class="meta"></div><div class="track"><div class="fill"></div></div>';
+      el.querySelector('.badge').textContent = file.name.includes('.') ? ext : 'file';
+      el.querySelector('.badge').style.setProperty('--hue', hue(ext));
+      el.querySelector('.name').textContent = file.name;
+      el.querySelector('.name').title = file.name;
+      queue.push({ file, el }); label(el, 'Waiting… ' + size(file.size), '');
     }
+    next(); refresh();
+  }
+
+  function label(el, text, state, retry) {
+    const meta = el.querySelector('.meta'); meta.textContent = text;
+    el.querySelector('.state').innerHTML = state === 'spin' ? '<span class="spin"></span>' : state;
+    if (retry) { const b = document.createElement('button'); b.className = 'retry'; b.textContent = 'Retry'; b.onclick = retry; meta.append(b); }
+  }
+
+  function refresh() {
+    bar.classList.toggle('on', list.children.length > 0);
+    summary.textContent = sent ? `${sent} sent · ${size(sentBytes)}` : (active || queue.length) ? 'Sending…' : '';
   }
 
   function next() {
-    while (active < 3 && queue.length) {
-      const { file, bar, note, label } = queue.shift(); active++;
-      const xhr = new XMLHttpRequest();
-      xhr.open('PUT', '/upload/' + encodeURIComponent(file.name));
-      xhr.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
-      const done = (ok, text) => { active--; note.className = ok ? 'ok' : 'err'; note.textContent = text; if (ok) bar.value = 1; next(); };
-      xhr.onload = () => done(xhr.status === 200, xhr.status === 200 ? 'saved as ' + xhr.responseText : xhr.responseText || 'failed (' + xhr.status + ')');
-      xhr.onerror = () => done(false, 'connection failed');
-      xhr.send(file);
-    }
+    while (active < 3 && queue.length) start(queue.shift());
+  }
+
+  function start({ file, el }) {
+    active++; el.classList.remove('fail', 'done');
+    const fill = el.querySelector('.fill'); fill.style.width = '0';
+    const xhr = new XMLHttpRequest(), t0 = performance.now();
+    xhr.open('PUT', '/upload/' + encodeURIComponent(file.name));
+    label(el, 'Sending…', 'spin');
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      fill.style.width = (100 * e.loaded / e.total) + '%';
+      const rate = e.loaded / Math.max((performance.now() - t0) / 1000, .05);
+      label(el, `${size(e.loaded)} of ${size(e.total)} · ${size(rate)}/s`, 'spin');
+    };
+    const finish = (ok, text) => {
+      active--;
+      el.classList.add(ok ? 'done' : 'fail');
+      if (ok) { sent++; sentBytes += file.size; fill.style.width = '100%'; }
+      label(el, text, ok ? '✓' : '✕', ok ? null : () => { queue.push({ file, el }); label(el, 'Waiting…', ''); next(); refresh(); });
+      next(); refresh();
+    };
+    xhr.onload = () => xhr.status === 200
+      ? finish(true, (xhr.responseText === file.name ? 'Saved' : 'Saved as ' + xhr.responseText) + ' · ' + size(file.size))
+      : finish(false, xhr.responseText || 'Failed (' + xhr.status + ')');
+    xhr.onerror = () => finish(false, 'Connection lost');
+    xhr.send(file);
   }
 </script>

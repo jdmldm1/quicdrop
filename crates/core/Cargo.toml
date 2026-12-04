@@ -1,5 +1,5 @@
 [package]
-name = "quickdrop-core"
+name = "quicdrop-core"
 version.workspace = true
 edition.workspace = true
 

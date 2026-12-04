@@ -1,7 +1,11 @@
 [package]
-name = "quickdrop"
+name = "quicdrop"
 version.workspace = true
 edition.workspace = true
+
+[[bin]]
+name = "qd"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
@@ -9,6 +13,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 futures-util = { version = "0.3", default-features = false }
 dirs = "6"
 clap = { version = "4", features = ["derive"] }
-quickdrop-core = { path = "../core" }
+quicdrop-core = { path = "../core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "fs", "io-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

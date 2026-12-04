@@ -2,13 +2,13 @@ mod web;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use quickdrop_core::{identity, peers, transfer, Identity, Peers, DEFAULT_PORT};
+use quicdrop_core::{identity, peers, transfer, Identity, Peers, DEFAULT_PORT};
 use std::{net::SocketAddr, path::{Path, PathBuf}, process::Command, time::Instant};
 
 #[derive(Parser)]
-#[command(name = "quickdrop", about = "Fast device-to-device file transfer over QUIC")]
+#[command(name = "qd", about = "QuicDrop: fast device-to-device file transfer over QUIC", version)]
 struct Cli {
-    /// Config directory (default: the platform config dir / quickdrop)
+    /// Config directory (default: the platform config dir / quicdrop)
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
     #[command(subcommand)]
@@ -33,7 +33,7 @@ enum Cmd {
         port: u16,
         #[arg(long, default_value = "0.0.0.0")]
         bind: String,
-        /// Where received files go (default: ~/quickdrop/received)
+        /// Where received files go (default: ~/quicdrop/received)
         #[arg(long)]
         out: Option<PathBuf>,
         /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (use your Tailscale address)
@@ -122,7 +122,7 @@ fn devices(cmd: DevicesCmd, dir: &Path, id: &Identity) -> Result<()> {
         }
         DevicesCmd::Show => match peers::devices_file(dir)? {
             Some(file) => println!("{}", file.display()),
-            None => println!("(none; use `quickdrop devices set <devices.txt>`)"),
+            None => println!("(none; use `qd devices set <devices.txt>`)"),
         },
         DevicesCmd::Unset => peers::set_devices_file(dir, None)?,
     }
@@ -130,7 +130,7 @@ fn devices(cmd: DevicesCmd, dir: &Path, id: &Identity) -> Result<()> {
 }
 
 fn sync(dir: &Path, id: &Identity) -> Result<()> {
-    let file = peers::devices_file(dir)?.context("no devices file; run `quickdrop devices set <devices.txt>` first")?;
+    let file = peers::devices_file(dir)?.context("no devices file; run `qd devices set <devices.txt>` first")?;
     let repo = file.parent().context("devices file has no directory")?;
     let pull = Command::new("git").arg("-C").arg(repo).args(["pull", "--ff-only"]).output().context("running git")?;
     print!("{}", String::from_utf8_lossy(&pull.stdout));
@@ -143,11 +143,11 @@ fn sync(dir: &Path, id: &Identity) -> Result<()> {
 
 async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http: Option<SocketAddr>) -> Result<()> {
     if Peers::load(dir, &id.fingerprint)?.all().is_empty() {
-        bail!("no paired devices; run `quickdrop devices set devices.txt` or `quickdrop peer add`");
+        bail!("no paired devices; run `qd devices set devices.txt` or `qd peer add`");
     }
     let out = match out {
         Some(out) => out,
-        None => dirs::home_dir().context("no home directory; pass --out")?.join("quickdrop/received"),
+        None => dirs::home_dir().context("no home directory; pass --out")?.join("quicdrop/received"),
     };
     let load = {
         let (dir, fingerprint) = (dir.to_path_buf(), id.fingerprint.clone());

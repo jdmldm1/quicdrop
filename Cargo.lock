@@ -645,7 +645,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "quickdrop"
+name = "quicdrop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -653,13 +653,13 @@ dependencies = [
  "clap",
  "dirs",
  "futures-util",
- "quickdrop-core",
+ "quicdrop-core",
  "tokio",
  "tracing-subscriber",
 ]
 
 [[package]]
-name = "quickdrop-core"
+name = "quicdrop-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
