@@ -38,7 +38,7 @@ class ReceiverService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val open = android.app.PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
         val note = Notification.Builder(this, "receiver")
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("QuicDrop is receiving")
             .setContentText("Listening on UDP ${PORT} (needs Tailscale running)")
             .setContentIntent(open)
