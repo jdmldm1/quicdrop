@@ -1,0 +1,141 @@
+# Build the newest commit on each of our own machines and install it there.
+#
+# Runs only after `ci` has passed on this repository's main branch (never for pull requests, which
+# must not run code on our machines), or when started by hand. Each machine has a self-hosted runner
+# labelled qd-<node>; see packaging/linux/setup-runner.sh and packaging/windows/setup-runner.ps1.
+#
+# Which machines take part is the repository variable QD_DEPLOY_NODES (and QD_APK_NODES for the ones that
+# can build the Android app), so a machine is added with `gh variable set`, once its runner exists, with no
+# commit. Listing a machine whose runner is offline would queue its job and hold up every later deploy.
+# Example: gh variable set QD_DEPLOY_NODES --body '{"include":[{"node":"shiloh","os":"linux","toolchain":"stable"}]}'
+#
+#   apk     builds the Android app on the machines that have the Android SDK (shiloh, bethel)
+#   deploy  builds qd on every machine, installs it, restarts the receiver, and puts an app where the
+#           upload page (next to its QR code) offers it for download
+name: deploy
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer commit waits for the running one instead of interrupting it mid-install.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+jobs:
+  apk:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    name: apk (${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(vars.QD_APK_NODES || '{"include":[{"node":"shiloh","os":"linux","toolchain":"stable"},{"node":"bethel","os":"windows","toolchain":"stable-x86_64-pc-windows-gnu"}]}') }}
+    runs-on: [self-hosted, "qd-${{ matrix.node }}"]
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - name: Build the app (Linux)
+        if: matrix.os == 'linux'
+        run: sh packaging/android/build.sh
+      - name: Build the app (Windows)
+        if: matrix.os == 'windows'
+        shell: powershell
+        run: .\packaging\android\build.ps1 -Toolchain "$env:RUSTUP_TOOLCHAIN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.node }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  deploy:
+    needs: apk
+    # Deploy even if an app build failed: the app is a bonus, qd is the point.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)) }}
+    name: deploy (${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(vars.QD_DEPLOY_NODES || '{"include":[{"node":"shiloh","os":"linux","toolchain":"stable"},{"node":"bethel","os":"windows","toolchain":"stable-x86_64-pc-windows-gnu"}]}') }}
+    runs-on: [self-hosted, "qd-${{ matrix.node }}"]
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Build qd
+        run: cargo build --release --locked -p quicdrop
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: apk-*
+          path: apks
+
+      # ----------------------------------------------------------------------- Linux
+      - name: Deploy (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          set -eu
+          ./target/release/qd --version
+          stage="$HOME/.local/share/quicdrop-deploy"
+          mkdir -p "$stage"
+          cp target/release/qd "$stage/qd.tmp" && mv -f "$stage/qd.tmp" "$stage/qd"
+          sudo -n /usr/local/sbin/qd-deploy
+          sleep 3
+          systemctl is-active quicdrop.service
+      - name: Publish the app on the upload page (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          set -eu
+          apk="$(ls apks/apk-${{ matrix.node }}/*.apk apks/*/*.apk 2>/dev/null | head -n1 || true)"
+          [ -n "$apk" ] || { echo "no app was built; leaving the published one alone"; exit 0; }
+          cfg="$(./target/release/qd status | sed -n 's/^config *//p')"
+          mkdir -p "$cfg/apk" && cp "$apk" "$cfg/apk/quicdrop.apk.tmp" && mv -f "$cfg/apk/quicdrop.apk.tmp" "$cfg/apk/quicdrop.apk"
+          echo "published $apk -> $cfg/apk/quicdrop.apk"
+
+      # --------------------------------------------------------------------- Windows
+      - name: Deploy (Windows)
+        if: matrix.os == 'windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\target\release\qd.exe --version
+          $dst = Join-Path $env:LOCALAPPDATA 'quicdrop\bin\qd.exe'
+          Stop-ScheduledTask -TaskName quicdrop-receiver -ErrorAction SilentlyContinue
+          Get-Process qd -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          Copy-Item .\target\release\qd.exe $dst -Force
+          Start-ScheduledTask -TaskName quicdrop-receiver
+          Start-Sleep -Seconds 5
+          if ((Get-ScheduledTask -TaskName quicdrop-receiver).State -ne 'Running') { throw 'receiver task is not running after the update' }
+          if (-not (Get-Process qd -ErrorAction SilentlyContinue)) { throw 'qd is not running after the update' }
+      - name: Publish the app on the upload page (Windows)
+        if: matrix.os == 'windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $own = Join-Path 'apks' 'apk-${{ matrix.node }}'
+          $apk = @(Get-ChildItem $own -Filter *.apk -ErrorAction SilentlyContinue) + @(Get-ChildItem apks -Recurse -Filter *.apk -ErrorAction SilentlyContinue) | Select-Object -First 1
+          if (-not $apk) { Write-Host 'no app was built; leaving the published one alone'; exit 0 }
+          $cfg = ((& .\target\release\qd.exe status) -match '^config\s+(.+)$' | ForEach-Object { $Matches[1].Trim() } | Select-Object -First 1)
+          New-Item -ItemType Directory -Force (Join-Path $cfg 'apk') | Out-Null
+          Copy-Item $apk.FullName (Join-Path $cfg 'apk\quicdrop.apk.tmp') -Force
+          Move-Item (Join-Path $cfg 'apk\quicdrop.apk.tmp') (Join-Path $cfg 'apk\quicdrop.apk') -Force
+          Write-Host "published $($apk.FullName) -> $cfg\apk\quicdrop.apk"

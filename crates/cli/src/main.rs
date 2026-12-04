@@ -124,7 +124,7 @@ async fn main() -> Result<()> {
         Cmd::Devices(cmd) => devices(cmd, &dir, &id)?,
         Cmd::Sync => sync(&dir, &id).await?,
         Cmd::Recv { port, bind, out, http, no_web_token, trust_proxy, sso_group, max_upload_mib } => {
-            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20, sso: trust_proxy.map(|from| web::Sso { from, group: sso_group }) };
+            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20, sso: trust_proxy.map(|from| web::Sso { from, group: sso_group }), apk: Some(dir.join("apk").join("quicdrop.apk")) };
             recv(&dir, &id, &format!("{bind}:{port}"), out, http, opts).await?
         }
         Cmd::Link { host } => link(&dir, host)?,

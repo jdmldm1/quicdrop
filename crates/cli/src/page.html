@@ -75,7 +75,9 @@
   .spin { display: inline-block; width: 1rem; height: 1rem; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  #share { display: block; margin: 1.6rem auto 0; font: inherit; font-size: .88rem; color: var(--accent); background: none; border: 0; cursor: pointer; }
+  .links { display: flex; justify-content: center; flex-wrap: wrap; gap: .4rem 1.6rem; margin-top: 1.6rem; }
+  #share, #apk { font: inherit; font-size: .88rem; color: var(--accent); background: none; border: 0; cursor: pointer; }
+  #apk[hidden] { display: none; }
   #qrbox { text-align: center; margin-top: .8rem; color: var(--muted); font-size: .85rem; }
   #qrbox svg { width: 13rem; height: 13rem; border-radius: 12px; border: 6px solid #fff; box-shadow: var(--shadow); }
   footer { margin-top: 2rem; text-align: center; color: var(--muted); font-size: .8rem; }
@@ -109,7 +111,10 @@
 
   <div id="bar"><span id="summary"></span><button id="clear" type="button">Clear finished</button></div>
   <div id="list"></div>
-  <button id="share" type="button">Show QR code to open this page on another device</button>
+  <div class="links">
+    <button id="share" type="button">Show QR code to open this page on another device</button>
+    <button id="apk" type="button" hidden>Download the Android app</button>
+  </div>
   <div id="qrbox"></div>
   <footer>Files are sent straight to {{HOST}} over your private network.</footer>
 </main>
@@ -145,6 +150,25 @@
       const r = await fetch('/qr', { headers: token ? { Authorization: 'Bearer ' + token } : {} });
       box.innerHTML = r.ok ? await r.text() + '<p>Scan to open this page</p>' : 'Open the upload link from `qd link` on {{HOST}} first.';
     } catch { box.textContent = 'Could not load the QR code.'; }
+  };
+  // The Android app, if this device has one built. It is behind the same secret as uploads.
+  const auth = () => token ? { Authorization: 'Bearer ' + token } : {};
+  fetch('/app.apk', { method: 'HEAD', headers: auth() }).then(r => {
+    if (!r.ok) return;
+    const len = +r.headers.get('content-length');
+    if (len) $('apk').textContent += ' (' + size(len) + ')';
+    $('apk').hidden = false;
+  }).catch(() => {});
+  $('apk').onclick = async () => {
+    const btn = $('apk'), label = btn.textContent;
+    btn.textContent = 'Downloading...';
+    try {
+      const r = await fetch('/app.apk', { headers: auth() });
+      if (!r.ok) throw new Error(r.status);
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(await r.blob()), download: 'quicdrop.apk' });
+      document.body.appendChild(a); a.click(); a.remove();
+      btn.textContent = label;
+    } catch { btn.textContent = 'Could not download the app'; setTimeout(() => btn.textContent = label, 3000); }
   };
   $('clear').onclick = () => { list.querySelectorAll('.done, .fail').forEach(el => el.remove()); refresh(); };
   window.onbeforeunload = () => (active || queue.length) ? 'Uploads are still running.' : undefined;

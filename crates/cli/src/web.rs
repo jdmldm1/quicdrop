@@ -33,6 +33,8 @@ pub struct Options {
     pub max_upload: u64,
     /// Accept the signed-in user an SSO gateway passes along (see [`Sso`]).
     pub sso: Option<Sso>,
+    /// The Android app (`.apk`) offered for download next to the QR code, if the file exists.
+    pub apk: Option<PathBuf>,
 }
 
 /// Trust a reverse proxy that has already signed the user in (for example the Keycloak gateway).
@@ -63,7 +65,7 @@ fn hostname() -> String {
 fn router(out: PathBuf, opts: Options, log: Box<dyn Fn(String) + Send + Sync>) -> Router {
     let page = include_str!("page.html").replace("{{HOST}}", &hostname());
     let ctx = Arc::new(Ctx { out, opts, uploads: AtomicU64::new(0), log, page });
-    Router::new().route("/", get(page_html)).route("/qr", get(qr)).route("/upload/{name}", put(upload)).with_state(ctx)
+    Router::new().route("/", get(page_html)).route("/qr", get(qr)).route("/app.apk", get(apk)).route("/upload/{name}", put(upload)).with_state(ctx)
 }
 
 /// Serve the upload page on `addr` until an error. If the address is not available yet
@@ -111,6 +113,22 @@ async fn qr(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<SocketAd
     let code = qrcode::QrCode::new(url.as_bytes()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let svg = code.render::<qrcode::render::svg::Color>().min_dimensions(240, 240).dark_color(qrcode::render::svg::Color("#0f172a")).light_color(qrcode::render::svg::Color("#ffffff")).build();
     Ok(([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-store")], svg))
+}
+
+/// The Android app, built and published by the deploy workflow. Same protection as everything else
+/// on the page (the secret, or the SSO gateway); 404 until an app has been built.
+async fn apk(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<impl IntoResponse, Failure> {
+    authorize(&ctx, &headers, peer).ok_or((StatusCode::UNAUTHORIZED, "missing or wrong upload token".to_string()))?;
+    let path = ctx.opts.apk.clone().ok_or((StatusCode::NOT_FOUND, "no Android app is published here".to_string()))?;
+    let bytes = tokio::fs::read(&path).await.map_err(|_| (StatusCode::NOT_FOUND, "no Android app has been built yet".to_string()))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/vnd.android.package-archive"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"quicdrop.apk\""),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    ))
 }
 
 /// Deletes the half-written file unless the upload finished (client gone, disk full, ...).
@@ -216,7 +234,7 @@ mod tests {
 
     fn app(token: Option<&str>, max: u64) -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
-        let opts = Options { token: token.map(String::from), max_upload: max, sso: None };
+        let opts = Options { token: token.map(String::from), max_upload: max, sso: None, apk: None };
         let router = router(dir.path().to_path_buf(), opts, Box::new(|_| {}));
         (dir, router)
     }
@@ -252,6 +270,30 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let html = String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
         assert!(html.contains("QuicDrop") && !html.contains(TOKEN) && !html.contains("{{HOST}}"));
+    }
+
+    #[tokio::test]
+    async fn the_android_app_is_downloadable_only_with_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quicdrop.apk");
+        let opts = Options { token: Some(TOKEN.into()), max_upload: 1 << 20, sso: None, apk: Some(file.clone()) };
+        let app = router(dir.path().to_path_buf(), opts, Box::new(|_| {}));
+        let get = |auth: Option<String>| {
+            let mut req = Request::get("/app.apk").extension(ConnectInfo(SocketAddr::from(([100, 64, 0, 7], 5000))));
+            if let Some(a) = auth {
+                req = req.header(header::AUTHORIZATION, a);
+            }
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        let ok = Some(format!("Bearer {TOKEN}"));
+        assert_eq!(get(ok.clone()).await.unwrap().status(), StatusCode::NOT_FOUND, "nothing built yet");
+        std::fs::write(&file, b"PK-fake-apk").unwrap();
+        assert_eq!(get(None).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(get(Some("Bearer nope".into())).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let res = get(ok).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/vnd.android.package-archive");
+        assert_eq!(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().as_ref(), b"PK-fake-apk");
     }
 
     #[tokio::test]
@@ -313,7 +355,7 @@ mod tests {
     fn sso_app(group: Option<&str>, token: Option<&str>) -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
         let sso = Sso { from: "10.244.0.0/16".parse().unwrap(), group: group.map(String::from) };
-        let opts = Options { token: token.map(String::from), max_upload: 1 << 20, sso: Some(sso) };
+        let opts = Options { token: token.map(String::from), max_upload: 1 << 20, sso: Some(sso), apk: None };
         let router = router(dir_path(&dir), opts, Box::new(|_| {}));
         (dir, router)
     }

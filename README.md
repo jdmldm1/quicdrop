@@ -74,6 +74,29 @@ installers remove it. `qd status` shows when the last sync reached another devic
 re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
 Both installers put `qd` on your PATH (`/usr/local/bin` on Linux, your user PATH on Windows; open a new terminal after the first Windows install).
 
+## Automatic builds and deploys (GitHub runners)
+
+Each machine can be its own GitHub Actions runner, so a push to `main` is built and installed on every machine
+with no manual steps. `.github/workflows/deploy.yml` runs after `ci` passes on `main` (never for pull
+requests, and only for this repository's own commits). On each machine it builds `qd`, swaps the installed
+binary, restarts the receiver and checks that it came back; it also builds the Android app on the machines that
+have the Android SDK and publishes it on each machine's upload page, as a **Download the Android app** button next to the QR code (behind the same secret or SSO as uploads).
+
+```bash
+# Linux (once, as root): Android SDK first if this machine should build the app (as the normal user: sh packaging/android/setup-sdk.sh)
+sudo packaging/linux/setup-runner.sh <user> <node> $(gh api -X POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token)
+```
+```powershell
+# Windows (elevated, once): a service that logs on as you; it asks for your Windows password once
+.\packaging\windows\setup-runner.ps1 -Node <node>
+```
+The workflow targets a machine by the runner label `qd-<node>`. Which machines take part is the repository
+variable `QD_DEPLOY_NODES` (and `QD_APK_NODES` for those that build the app), so add one with
+`gh variable set` after its runner is online, with no commit; a listed machine whose runner is offline would hold up every later deploy.
+Notes: a runner runs whatever the workflow says, as your user, so keep the repository private and do not let pull requests
+trigger it. The Linux setup also lets that user run exactly one root command without a password (`/usr/local/sbin/qd-deploy`, which installs the
+staged `qd` and restarts the service). The workflow replaces only the binary: if the installer scripts change, re-run the installer once. Every machine that builds the app must sign it with the same key (copy `~/.android/debug.keystore` between them), or the phone refuses the update.
+
 **Upgrading from the old name (`quickdrop`):** just re-run the installer. It removes the old services and
 binary and moves the old config and received-files folders over, so the device keeps its identity and
 fingerprint.
