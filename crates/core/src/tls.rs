@@ -13,20 +13,26 @@ use rustls::{
     server::danger::{ClientCertVerified, ClientCertVerifier},
     DigitallySignedStruct, DistinguishedName, SignatureScheme,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, RwLock},
+};
+
+/// Fingerprints currently trusted. Shared with the server so it can change while running.
+pub type TrustSet = Arc<RwLock<HashSet<String>>>;
 
 #[derive(Debug)]
 struct Pinned {
-    allowed: HashSet<String>,
+    allowed: TrustSet,
     provider: Arc<CryptoProvider>,
 }
 
 impl Pinned {
-    fn new(allowed: impl IntoIterator<Item = String>) -> Arc<Self> {
-        Arc::new(Self { allowed: allowed.into_iter().collect(), provider: Arc::new(ring::default_provider()) })
+    fn new(allowed: TrustSet) -> Arc<Self> {
+        Arc::new(Self { allowed, provider: Arc::new(ring::default_provider()) })
     }
     fn check(&self, cert: &CertificateDer<'_>) -> Result<(), rustls::Error> {
-        if self.allowed.contains(&fingerprint_of(cert)) {
+        if self.allowed.read().is_ok_and(|a| a.contains(&fingerprint_of(cert))) {
             Ok(())
         } else {
             Err(rustls::Error::General("peer certificate is not paired".into()))
@@ -75,7 +81,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
 }
 
 /// Server config accepting only the given peer fingerprints.
-pub fn server_config(id: &Identity, allowed: impl IntoIterator<Item = String>) -> Result<quinn::ServerConfig> {
+pub fn server_config(id: &Identity, allowed: TrustSet) -> Result<quinn::ServerConfig> {
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_client_cert_verifier(Pinned::new(allowed))
@@ -91,7 +97,7 @@ pub fn client_config(id: &Identity, peer_fingerprint: &str) -> Result<quinn::Cli
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
-        .with_custom_certificate_verifier(Pinned::new([peer_fingerprint.to_string()]))
+        .with_custom_certificate_verifier(Pinned::new(Arc::new(RwLock::new(HashSet::from([peer_fingerprint.to_string()])))))
         .with_client_auth_cert(vec![id.cert.clone()], id.key())?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));

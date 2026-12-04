@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use quickdrop_core::{identity, transfer, Identity, Peers, DEFAULT_PORT};
+use quickdrop_core::{identity, peers, transfer, Identity, Peers, DEFAULT_PORT};
 use std::{net::SocketAddr, path::PathBuf};
 
 #[derive(Parser)]
@@ -20,6 +20,11 @@ enum Cmd {
     /// Manage paired devices
     #[command(subcommand)]
     Peer(PeerCmd),
+    /// Use a shared devices.txt: every device listed in it is paired automatically
+    #[command(subcommand)]
+    Devices(DevicesCmd),
+    /// `git pull` the repo holding the devices file, so new devices are picked up
+    Sync,
     /// Listen for incoming files from paired devices
     Recv {
         #[arg(long, default_value_t = DEFAULT_PORT)]
@@ -41,11 +46,19 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum DevicesCmd {
+    /// Set the devices file (kept live: edits are picked up without re-importing)
+    Set { file: PathBuf },
+    /// Show the configured devices file
+    Show,
+    /// Stop using a devices file
+    Unset,
+}
+
+#[derive(Subcommand)]
 enum PeerCmd {
     /// Pair with a device: name, its fingerprint, and optionally its address
     Add { name: String, fingerprint: String, #[arg(long)] addr: Option<String> },
-    /// Pair with every device in a devices.txt file (skips this device)
-    Import { file: PathBuf },
     List,
     Rm { name: String },
 }
@@ -65,7 +78,7 @@ async fn main() -> Result<()> {
         None => identity::default_dir()?,
     };
     let id = Identity::load_or_create(&dir)?;
-    let mut peers = Peers::load(&dir)?;
+    let mut peers = Peers::load(&dir, &id.fingerprint)?;
 
     match cli.cmd {
         Cmd::Id => println!("{}", id.fingerprint),
@@ -74,35 +87,54 @@ async fn main() -> Result<()> {
             peers.save()?;
             println!("paired with {name}");
         }
-        Cmd::Peer(PeerCmd::Import { file }) => {
-            let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-            let added = peers.import(&text, &id.fingerprint)?;
-            peers.save()?;
-            println!("paired with: {}", if added.is_empty() { "(nobody new)".into() } else { added.join(", ") });
+        Cmd::Devices(DevicesCmd::Set { file }) => {
+            peers::set_devices_file(&dir, Some(file))?;
+            let loaded = Peers::load(&dir, &id.fingerprint)?;
+            let names: Vec<_> = loaded.all().iter().filter(|x| x.2).map(|x| x.0.to_string()).collect();
+            println!("using {}; paired with: {}", peers::devices_file(&dir)?.unwrap().display(), if names.is_empty() { "(nobody else listed yet)".into() } else { names.join(", ") });
+        }
+        Cmd::Devices(DevicesCmd::Show) => match peers::devices_file(&dir)? {
+            Some(f) => println!("{}", f.display()),
+            None => println!("(none; use `quickdrop devices set <devices.txt>`)"),
+        },
+        Cmd::Devices(DevicesCmd::Unset) => {
+            peers::set_devices_file(&dir, None)?;
+            println!("devices file cleared");
+        }
+        Cmd::Sync => {
+            let file = peers::devices_file(&dir)?.context("no devices file; run `quickdrop devices set <devices.txt>` first")?;
+            let repo = file.parent().context("devices file has no directory")?;
+            let out = std::process::Command::new("git").arg("-C").arg(repo).args(["pull", "--ff-only"]).output().context("running git")?;
+            print!("{}", String::from_utf8_lossy(&out.stdout));
+            if !out.status.success() {
+                bail!("git pull failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            }
+            let now = Peers::load(&dir, &id.fingerprint)?;
+            println!("paired with: {}", now.all().iter().map(|x| x.0).collect::<Vec<_>>().join(", "));
         }
         Cmd::Peer(PeerCmd::List) => {
-            for (n, p) in &peers.peers {
-                println!("{n}\t{}\t{}", p.addr.as_deref().unwrap_or("-"), p.fingerprint);
+            for (n, p, shared) in peers.all() {
+                println!("{n}\t{}\t{}\t{}", p.addr.as_deref().unwrap_or("-"), p.fingerprint, if shared { "devices file" } else { "manual" });
             }
         }
         Cmd::Peer(PeerCmd::Rm { name }) => {
-            if peers.peers.remove(&name).is_none() {
-                bail!("no such peer: {name}");
+            if !peers.remove(&name) {
+                bail!("no such manual peer: {name} (entries from the devices file are removed by editing that file)");
             }
             peers.save()?;
         }
         Cmd::Recv { port, out, bind } => {
-            if peers.peers.is_empty() {
-                bail!("no paired devices; run `quickdrop peer add` first");
+            if peers.is_empty() {
+                bail!("no paired devices; run `quickdrop devices set devices.txt` or `quickdrop peer add`");
             }
             let addr: SocketAddr = format!("{bind}:{port}").parse().context("bad --bind/--port")?;
             tokio::select! {
-                r = transfer::serve(&id, &peers, addr, out, |m| println!("{m}")) => r?,
+                r = transfer::serve(&id, { let (d, f) = (dir.clone(), id.fingerprint.clone()); move || Peers::load(&d, &f) }, addr, out, |m| println!("{m}")) => r?,
                 _ = tokio::signal::ctrl_c() => {}
             }
         }
         Cmd::Send { peer, files, addr } => {
-            let p = peers.peers.get(&peer).with_context(|| format!("unknown peer {peer}; pair first"))?;
+            let p = peers.get(&peer).with_context(|| format!("unknown peer {peer}; pair first"))?;
             let target = addr.or_else(|| p.addr.clone()).context("no address; pass --addr or set one with `peer add --addr`")?;
             let conn = transfer::connect(&id, &p.fingerprint, resolve(&target).await?).await?;
             for f in files {

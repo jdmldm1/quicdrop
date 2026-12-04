@@ -10,6 +10,7 @@
 //! is derived from size and a hash of the first MiB, and reports how much it has.
 
 use crate::{identity::fingerprint_of, peers::Peers, tls, Identity};
+use std::sync::RwLock;
 use anyhow::{bail, ensure, Context, Result};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -140,13 +141,45 @@ pub async fn send_file(conn: &Connection, path: &Path, progress: impl Fn(u64, u6
 // -------------------------------------------------------------- receiving
 
 /// Listen for paired peers and store what they send in `out_dir`. Runs until the endpoint closes.
-pub async fn serve(id: &Identity, peers: &Peers, bind: SocketAddr, out_dir: PathBuf, log: impl Fn(String) + Send + Sync + 'static) -> Result<()> {
-    let allowed = peers.peers.values().map(|p| p.fingerprint.clone());
-    let ep = Endpoint::server(tls::server_config(id, allowed)?, bind)?;
+///
+/// `load` is called at startup and then every couple of seconds; when the set of
+/// peers changes (for example a new line in a shared devices file) the change
+/// takes effect for new connections immediately, with no restart.
+pub async fn serve(
+    id: &Identity,
+    load: impl Fn() -> Result<Peers> + Send + 'static,
+    bind: SocketAddr,
+    out_dir: PathBuf,
+    log: impl Fn(String) + Send + Sync + 'static,
+) -> Result<()> {
+    let initial = load()?;
+    let trust: tls::TrustSet = Arc::new(RwLock::new(initial.fingerprints()));
+    let names = Arc::new(RwLock::new(initial.name_map()));
+    let ep = Endpoint::server(tls::server_config(id, trust.clone())?, bind)?;
     tokio::fs::create_dir_all(&out_dir).await?;
-    let names: Arc<Vec<(String, String)>> = Arc::new(peers.peers.iter().map(|(n, p)| (p.fingerprint.clone(), n.clone())).collect());
     let log = Arc::new(log);
-    log(format!("listening on {} -> {}", ep.local_addr()?, out_dir.display()));
+    log(format!("listening on {} -> {} ({} paired devices)", ep.local_addr()?, out_dir.display(), initial.fingerprints().len()));
+
+    let reload = {
+        let (trust, names, log) = (trust.clone(), names.clone(), log.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                tick.tick().await;
+                // Keep the old list if the file is mid-write or briefly unreadable.
+                let Ok(p) = load() else { continue };
+                let fps = p.fingerprints();
+                if trust.read().is_ok_and(|t| *t != fps) {
+                    let n = fps.len();
+                    if let (Ok(mut t), Ok(mut nm)) = (trust.write(), names.write()) {
+                        *t = fps;
+                        *nm = p.name_map();
+                    }
+                    log(format!("device list reloaded ({n} paired devices)"));
+                }
+            }
+        })
+    };
 
     while let Some(incoming) = ep.accept().await {
         let (out, names, log) = (out_dir.clone(), names.clone(), log.clone());
@@ -159,7 +192,7 @@ pub async fn serve(id: &Identity, peers: &Peers, bind: SocketAddr, out_dir: Path
                 .peer_identity()
                 .and_then(|i| i.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>().ok())
                 .and_then(|c| c.first().map(fingerprint_of))
-                .and_then(|fp| names.iter().find(|(f, _)| *f == fp).map(|(_, n)| n.clone()))
+                .and_then(|fp| names.read().ok()?.iter().find(|(f, _)| *f == fp).map(|(_, n)| n.clone()))
                 .unwrap_or_else(|| "unknown".into());
             log(format!("{who} connected"));
             while let Ok((tx, rx)) = conn.accept_bi().await {
@@ -173,6 +206,7 @@ pub async fn serve(id: &Identity, peers: &Peers, bind: SocketAddr, out_dir: Path
             }
         });
     }
+    reload.abort();
     Ok(())
 }
 
