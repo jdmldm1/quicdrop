@@ -9,11 +9,13 @@
   The runner is a Windows service that logs on as YOU (it needs your Rust toolchain and has to restart your
   QuicDrop task), so it asks for your Windows password once; Windows keeps it for the service. Pass it
   non-interactively in the QD_RUNNER_PASSWORD environment variable instead if you must.
+  With -AsTask no password is needed: the runner is started by a scheduled task whenever you log on instead.
   The workflow targets this machine by the label qd-<Node>.
 #>
 param(
     [Parameter(Mandatory)][string]$Node,
     [string]$Token,
+    [switch]$AsTask,   # no password: start the runner at your logon with a scheduled task instead of a service
     [string]$Repo = 'https://github.com/jdmldm1/quicdrop',
     [string]$Dir = (Join-Path $env:USERPROFILE 'actions-runner-quicdrop')
 )
@@ -28,8 +30,8 @@ if (-not $Token) {
 }
 $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $password = $env:QD_RUNNER_PASSWORD
-if (-not $password) {
-    $secure = Read-Host "Windows password for $account (kept by Windows for the runner service)" -AsSecureString
+if (-not $password -and -not $AsTask) {
+    $secure = Read-Host "Windows password for $account (kept by Windows for the runner service; use -AsTask to skip it)" -AsSecureString
     $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
 }
 
@@ -44,8 +46,21 @@ if (-not (Test-Path (Join-Path $Dir 'config.cmd'))) {
 }
 Push-Location $Dir
 try {
-    & .\config.cmd --unattended --replace --url $Repo --token $Token --name "$Node-quicdrop" --labels "quicdrop,qd-$Node" --work _work `
-        --runasservice --windowslogonaccount $account --windowslogonpassword $password
-    if ($LASTEXITCODE) { throw "config.cmd failed ($LASTEXITCODE)" }
+    # A half-finished earlier attempt leaves a registration behind; clear it so this run can configure afresh.
+    if (Test-Path (Join-Path $Dir '.runner')) { & .\config.cmd remove --token $Token | Out-Null }
+    if ($AsTask) {
+        & .\config.cmd --unattended --replace --url $Repo --token $Token --name "$Node-quicdrop" --labels "quicdrop,qd-$Node" --work _work
+        if ($LASTEXITCODE) { throw "config.cmd failed ($LASTEXITCODE)" }
+        # No password needed: a task that starts the runner whenever you log on (the runner then lives while you are logged in).
+        $act = New-ScheduledTaskAction -Execute (Join-Path $Dir 'run.cmd') -WorkingDirectory $Dir
+        $trg = New-ScheduledTaskTrigger -AtLogOn -User $account
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
+        Register-ScheduledTask -TaskName quicdrop-runner -Action $act -Trigger $trg -Settings $set -User $account -RunLevel Limited -Force | Out-Null
+        Start-ScheduledTask -TaskName quicdrop-runner
+    } else {
+        & .\config.cmd --unattended --replace --url $Repo --token $Token --name "$Node-quicdrop" --labels "quicdrop,qd-$Node" --work _work `
+            --runasservice --windowslogonaccount $account --windowslogonpassword $password
+        if ($LASTEXITCODE) { throw "config.cmd failed ($LASTEXITCODE)" }
+    }
 } finally { Pop-Location }
 Write-Host "Runner $Node-quicdrop is installed (label qd-$Node) as a service in $Dir."
