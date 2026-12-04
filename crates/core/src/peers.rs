@@ -1,9 +1,6 @@
 use anyhow::{bail, Result};
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
-};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer {
@@ -12,19 +9,13 @@ pub struct Peer {
     pub addr: Option<String>,
 }
 
+/// Trusted fingerprint -> device name.
+pub type TrustMap = BTreeMap<String, String>;
+
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
-    /// A shared `devices.txt` that is merged in on every load.
+    /// A shared `devices.txt`, merged in on every load.
     devices_file: Option<PathBuf>,
-}
-
-/// Paired devices: those added by hand (`peers.json`) plus those listed in the
-/// shared devices file, if one is configured. Hand-added entries win on name clashes.
-#[derive(Default)]
-pub struct Peers {
-    own: BTreeMap<String, Peer>,
-    shared: BTreeMap<String, Peer>,
-    path: PathBuf,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -32,42 +23,21 @@ struct PeersFile {
     peers: BTreeMap<String, Peer>,
 }
 
-fn settings_path(dir: &Path) -> PathBuf {
-    dir.join("settings.json")
+fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    if path.exists() { Ok(serde_json::from_slice(&std::fs::read(path)?)?) } else { Ok(T::default()) }
 }
 
-fn load_settings(dir: &Path) -> Result<Settings> {
-    let p = settings_path(dir);
-    Ok(if p.exists() { serde_json::from_slice(&std::fs::read(p)?)? } else { Settings::default() })
+fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    Ok(std::fs::write(path, serde_json::to_vec_pretty(value)?)?)
 }
 
 pub fn devices_file(dir: &Path) -> Result<Option<PathBuf>> {
-    Ok(load_settings(dir)?.devices_file)
+    Ok(read_json::<Settings>(&dir.join("settings.json"))?.devices_file)
 }
 
 pub fn set_devices_file(dir: &Path, file: Option<PathBuf>) -> Result<()> {
-    let file = file.map(std::fs::canonicalize).transpose()?;
-    std::fs::write(settings_path(dir), serde_json::to_vec_pretty(&Settings { devices_file: file })?)?;
-    Ok(())
-}
-
-/// Parse `name fingerprint [address]` lines (`#` comments allowed), skipping this device.
-pub fn parse_devices(text: &str, own_fingerprint: &str) -> Result<BTreeMap<String, Peer>> {
-    let mut out = BTreeMap::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        let mut f = line.split_whitespace();
-        let (Some(name), Some(fp)) = (f.next(), f.next()) else { bail!("line {}: expected `name fingerprint [address]`", n + 1) };
-        let fp = normalize(fp)?;
-        if fp.eq_ignore_ascii_case(own_fingerprint) {
-            continue;
-        }
-        out.insert(name.to_string(), Peer { fingerprint: fp, addr: f.next().map(String::from) });
-    }
-    Ok(out)
+    let devices_file = file.map(std::fs::canonicalize).transpose()?;
+    write_json(&dir.join("settings.json"), &Settings { devices_file })
 }
 
 fn normalize(fingerprint: &str) -> Result<String> {
@@ -78,27 +48,47 @@ fn normalize(fingerprint: &str) -> Result<String> {
     Ok(fp)
 }
 
+/// Parse `name fingerprint [address]` lines (`#` comments allowed), skipping this device.
+pub fn parse_devices(text: &str, own_fingerprint: &str) -> Result<BTreeMap<String, Peer>> {
+    let mut peers = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        let mut fields = line.split('#').next().unwrap_or("").split_whitespace();
+        let Some(name) = fields.next() else { continue };
+        let Some(fp) = fields.next() else { bail!("line {}: expected `name fingerprint [address]`", n + 1) };
+        let fingerprint = normalize(fp)?;
+        if fingerprint != own_fingerprint {
+            peers.insert(name.to_string(), Peer { fingerprint, addr: fields.next().map(String::from) });
+        }
+    }
+    Ok(peers)
+}
+
+/// Paired devices: hand-added ones (`peers.json`) plus those in the shared devices file.
+/// A hand-added entry wins over a file entry with the same name.
+pub struct Peers {
+    own: BTreeMap<String, Peer>,
+    shared: BTreeMap<String, Peer>,
+    path: PathBuf,
+}
+
 impl Peers {
-    /// Load hand-added peers and, if configured, the shared devices file.
-    /// A missing or malformed devices file is an error, so a typo is not silently ignored.
+    /// A missing or malformed devices file is an error, so a typo is never silently ignored.
     pub fn load(dir: &Path, own_fingerprint: &str) -> Result<Self> {
         let path = dir.join("peers.json");
-        let own = if path.exists() { serde_json::from_slice::<PeersFile>(&std::fs::read(&path)?)?.peers } else { BTreeMap::new() };
-        let shared = match load_settings(dir)?.devices_file {
-            Some(f) => parse_devices(&std::fs::read_to_string(&f).map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?, own_fingerprint)?,
+        let shared = match devices_file(dir)? {
+            Some(f) => parse_devices(&std::fs::read_to_string(&f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?, own_fingerprint)?,
             None => BTreeMap::new(),
         };
-        Ok(Self { own, shared, path })
+        Ok(Self { own: read_json::<PeersFile>(&path)?.peers, shared, path })
     }
 
-    /// Persist hand-added peers only; entries from the devices file stay in that file.
+    /// Persist hand-added peers only; devices-file entries stay in that file.
     pub fn save(&self) -> Result<()> {
-        std::fs::write(&self.path, serde_json::to_vec_pretty(&PeersFile { peers: self.own.clone() })?)?;
-        Ok(())
+        write_json(&self.path, &PeersFile { peers: self.own.clone() })
     }
 
     pub fn add(&mut self, name: &str, fingerprint: &str, addr: Option<String>) -> Result<()> {
-        self.own.insert(name.to_string(), Peer { fingerprint: normalize(fingerprint)?, addr });
+        self.own.insert(name.into(), Peer { fingerprint: normalize(fingerprint)?, addr });
         Ok(())
     }
 
@@ -110,22 +100,14 @@ impl Peers {
         self.own.get(name).or_else(|| self.shared.get(name))
     }
 
-    /// Every known peer as (name, peer, from_devices_file).
+    /// Every peer as (name, peer, comes_from_devices_file).
     pub fn all(&self) -> Vec<(&str, &Peer, bool)> {
-        let mut v: Vec<_> = self.own.iter().map(|(n, p)| (n.as_str(), p, false)).collect();
-        v.extend(self.shared.iter().filter(|(n, _)| !self.own.contains_key(*n)).map(|(n, p)| (n.as_str(), p, true)));
-        v
+        let own = self.own.iter().map(|(n, p)| (n.as_str(), p, false));
+        let shared = self.shared.iter().filter(|(n, _)| !self.own.contains_key(*n)).map(|(n, p)| (n.as_str(), p, true));
+        own.chain(shared).collect()
     }
 
-    pub fn fingerprints(&self) -> HashSet<String> {
-        self.all().iter().map(|(_, p, _)| p.fingerprint.clone()).collect()
-    }
-
-    pub fn name_map(&self) -> Vec<(String, String)> {
-        self.all().iter().map(|(n, p, _)| (p.fingerprint.clone(), n.to_string())).collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.own.is_empty() && self.shared.is_empty()
+    pub fn trust_map(&self) -> TrustMap {
+        self.all().into_iter().map(|(name, p, _)| (p.fingerprint.clone(), name.to_string())).collect()
     }
 }

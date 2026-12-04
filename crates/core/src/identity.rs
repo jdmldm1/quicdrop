@@ -3,24 +3,20 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-/// This device's long-term identity.
+/// This device's long-term identity: a self-signed Ed25519 certificate and its key.
 #[derive(Clone)]
 pub struct Identity {
     pub cert: CertificateDer<'static>,
     key_der: Vec<u8>,
-    /// Lowercase hex SHA-256 of the certificate DER.
+    /// Lowercase hex SHA-256 of the certificate: the device's public name tag.
     pub fingerprint: String,
 }
 
 pub fn fingerprint_of(cert: &CertificateDer<'_>) -> String {
-    hex(&Sha256::digest(cert.as_ref()))
+    format!("{:x}", Sha256::digest(cert.as_ref()))
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// Default config directory (`~/.config/quickdrop` or the platform equivalent).
+/// `~/.config/quickdrop` (or the platform equivalent).
 pub fn default_dir() -> Result<PathBuf> {
     Ok(dirs::config_dir().context("no config directory on this platform")?.join("quickdrop"))
 }
@@ -30,30 +26,27 @@ impl Identity {
         PrivatePkcs8KeyDer::from(self.key_der.clone()).into()
     }
 
+    /// Load the identity from `dir`, generating one on first use.
     pub fn load_or_create(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let (cp, kp) = (dir.join("cert.der"), dir.join("key.der"));
-        if cp.exists() && kp.exists() {
-            let cert = CertificateDer::from(std::fs::read(&cp)?);
-            let fingerprint = fingerprint_of(&cert);
-            return Ok(Self { cert, key_der: std::fs::read(&kp)?, fingerprint });
+        let (cert_path, key_path) = (dir.join("cert.der"), dir.join("key.der"));
+        if !(cert_path.exists() && key_path.exists()) {
+            std::fs::create_dir_all(dir)?;
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
+            let cert = rcgen::CertificateParams::new(vec!["quickdrop".into()])?.self_signed(&key)?;
+            std::fs::write(&cert_path, cert.der().as_ref())?;
+            write_private(&key_path, &key.serialize_der())?;
         }
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
-        let cert = rcgen::CertificateParams::new(vec!["quickdrop".to_string()])?.self_signed(&key)?;
-        let cert_der = cert.der().clone();
-        std::fs::write(&cp, cert_der.as_ref())?;
-        write_private(&kp, &key.serialize_der())?;
-        Ok(Self { fingerprint: fingerprint_of(&cert_der), cert: cert_der, key_der: key.serialize_der() })
+        let cert = CertificateDer::from(std::fs::read(&cert_path)?);
+        Ok(Self { fingerprint: fingerprint_of(&cert), cert, key_der: std::fs::read(&key_path)? })
     }
 }
 
+/// Write a secret readable only by its owner (on Unix).
 fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-        f.write_all(data)?;
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?.write_all(data)?;
     }
     #[cfg(not(unix))]
     std::fs::write(path, data)?;
