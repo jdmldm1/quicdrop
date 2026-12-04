@@ -8,7 +8,7 @@
 use anyhow::Result;
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{Html, IntoResponse},
     routing::{get, put},
@@ -25,11 +25,25 @@ use std::{
 use tokio::io::AsyncWriteExt;
 
 /// How the page is protected.
+#[derive(Clone)]
 pub struct Options {
     /// Required as a bearer token on uploads; `None` leaves the page open to the whole tailnet.
     pub token: Option<String>,
     /// Largest single upload, in bytes.
     pub max_upload: u64,
+    /// Accept the signed-in user an SSO gateway passes along (see [`Sso`]).
+    pub sso: Option<Sso>,
+}
+
+/// Trust a reverse proxy that has already signed the user in (for example the Keycloak gateway).
+/// Its `X-Forwarded-User` / `X-Forwarded-Groups` headers are believed only when the connection
+/// comes from `from`, the proxy's network. A direct client cannot forge them: its own address
+/// is not in that range.
+#[derive(Clone)]
+pub struct Sso {
+    pub from: net::Cidr,
+    /// The group the user must be in, if any.
+    pub group: Option<String>,
 }
 
 struct Ctx {
@@ -49,7 +63,7 @@ fn hostname() -> String {
 fn router(out: PathBuf, opts: Options, log: Box<dyn Fn(String) + Send + Sync>) -> Router {
     let page = include_str!("page.html").replace("{{HOST}}", &hostname());
     let ctx = Arc::new(Ctx { out, opts, uploads: AtomicU64::new(0), log, page });
-    Router::new().route("/", get(page_html)).route("/upload/{name}", put(upload)).with_state(ctx)
+    Router::new().route("/", get(page_html)).route("/qr", get(qr)).route("/upload/{name}", put(upload)).with_state(ctx)
 }
 
 /// Serve the upload page on `addr` until an error. If the address is not available yet
@@ -64,8 +78,11 @@ pub async fn serve(addr: SocketAddr, out: PathBuf, opts: Options, log: impl Fn(S
             }
         }
     };
+    if let Some(sso) = &opts.sso {
+        log(format!("upload page: trusting sign-in headers from {:?}{}", sso.from, sso.group.as_ref().map(|g| format!(", group {g}")).unwrap_or_default()));
+    }
     log(format!("upload page on http://{addr}{}", if opts.token.is_some() { " (needs the link from `qd link`)" } else { " (NO token: anyone on the network can upload)" }));
-    axum::serve(listener, router(out, opts, Box::new(log))).await?;
+    axum::serve(listener, router(out, opts, Box::new(log)).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
@@ -75,6 +92,25 @@ async fn page_html(State(ctx): State<Arc<Ctx>>) -> impl IntoResponse {
         [(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp)), (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
         Html(ctx.page.clone()),
     )
+}
+
+/// A QR code (SVG) of this page's address, including the secret, for opening it on another device.
+/// Only handed to a caller that already has the secret, so the public page never contains it.
+async fn qr(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<impl IntoResponse, Failure> {
+    let who = authorize(&ctx, &headers, peer).ok_or((StatusCode::UNAUTHORIZED, "missing or wrong upload token".to_string()))?;
+    let sso_host = matches!(who, Who::Sso(_)).then(|| header_str(&headers, "x-forwarded-host")).flatten();
+    let host = sso_host.or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()));
+    let host = host.filter(|h| !h.is_empty() && h.len() <= 255 && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '[' | ']')));
+    let host = host.ok_or((StatusCode::BAD_REQUEST, "bad Host header".to_string()))?;
+    let url = match (&who, &ctx.opts.token) {
+        // Behind the gateway the address alone is enough: the next device signs in there too.
+        (Who::Sso(_), _) => format!("https://{host}/"),
+        (_, Some(token)) => format!("http://{host}/#t={token}"),
+        (_, None) => format!("http://{host}/"),
+    };
+    let code = qrcode::QrCode::new(url.as_bytes()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let svg = code.render::<qrcode::render::svg::Color>().min_dimensions(240, 240).dark_color(qrcode::render::svg::Color("#0f172a")).light_color(qrcode::render::svg::Color("#ffffff")).build();
+    Ok(([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-store")], svg))
 }
 
 /// Deletes the half-written file unless the upload finished (client gone, disk full, ...).
@@ -88,9 +124,31 @@ impl Drop for Partial {
     }
 }
 
-fn authorized(ctx: &Ctx, headers: &HeaderMap) -> bool {
-    let Some(token) = &ctx.opts.token else { return true };
-    headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|got| net::secret_eq(got.trim(), token))
+/// How a request proved it may upload.
+enum Who {
+    /// The page's secret, or no secret is configured.
+    Open,
+    /// The SSO gateway vouched for this user.
+    Sso(String),
+}
+
+fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty())
+}
+
+fn authorize(ctx: &Ctx, headers: &HeaderMap, peer: SocketAddr) -> Option<Who> {
+    if let Some(sso) = &ctx.opts.sso {
+        if sso.from.contains(peer.ip()) {
+            let user = header_str(headers, "x-forwarded-user")?;
+            let groups = header_str(headers, "x-forwarded-groups").unwrap_or("");
+            let allowed = sso.group.as_deref().is_none_or(|need| groups.split(',').any(|g| g.trim().trim_start_matches('/') == need));
+            // Anything arriving from the proxy's network must carry a valid identity: no token fallback.
+            return allowed.then(|| Who::Sso(user.chars().filter(|c| c.is_alphanumeric() || matches!(c, '@' | '.' | '-' | '_')).take(64).collect()));
+        }
+    }
+    let Some(token) = &ctx.opts.token else { return Some(Who::Open) };
+    let sent = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    sent.is_some_and(|got| net::secret_eq(got.trim(), token)).then_some(Who::Open)
 }
 
 type Failure = (StatusCode, String);
@@ -106,10 +164,8 @@ fn disk_full(e: anyhow::Error) -> Failure {
 /// Re-check free space this often while a body of unknown length streams in.
 const RECHECK: u64 = 256 << 20;
 
-async fn upload(State(ctx): State<Arc<Ctx>>, Path(name): Path<String>, headers: HeaderMap, body: Body) -> Result<String, Failure> {
-    if !authorized(&ctx, &headers) {
-        return Err((StatusCode::UNAUTHORIZED, "missing or wrong upload token".into()));
-    }
+async fn upload(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(name): Path<String>, headers: HeaderMap, body: Body) -> Result<String, Failure> {
+    let who = authorize(&ctx, &headers, peer).ok_or((StatusCode::UNAUTHORIZED, "missing or wrong upload token".to_string()))?;
     let name = sanitize(&name).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     let fail = |e: &dyn std::fmt::Display| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
 
@@ -144,7 +200,8 @@ async fn upload(State(ctx): State<Arc<Ctx>>, Path(name): Path<String>, headers: 
     tokio::fs::rename(&part, &dest).await.map_err(|e| fail(&e))?;
     cleanup.0 = None;
     let saved = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-    (ctx.log)(format!("received {} via web", dest.display()));
+    let by = if let Who::Sso(user) = &who { format!(" by {user}") } else { String::new() };
+    (ctx.log)(format!("received {} via web{by}", dest.display()));
     Ok(saved)
 }
 
@@ -153,18 +210,20 @@ mod tests {
     use super::*;
     use axum::http::{Method, Request};
     use tower::ServiceExt;
+    use std::path::PathBuf;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
     fn app(token: Option<&str>, max: u64) -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
-        let opts = Options { token: token.map(String::from), max_upload: max };
+        let opts = Options { token: token.map(String::from), max_upload: max, sso: None };
         let router = router(dir.path().to_path_buf(), opts, Box::new(|_| {}));
         (dir, router)
     }
 
     async fn put_file(app: &Router, uri: &str, auth: Option<&str>, body: &'static [u8]) -> (StatusCode, String) {
         let mut req = Request::builder().method(Method::PUT).uri(uri);
+        req = req.extension(ConnectInfo(SocketAddr::from(([100, 64, 0, 7], 5000))));
         if let Some(a) = auth {
             req = req.header(header::AUTHORIZATION, a);
         }
@@ -193,6 +252,26 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let html = String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
         assert!(html.contains("QuicDrop") && !html.contains(TOKEN) && !html.contains("{{HOST}}"));
+    }
+
+    #[tokio::test]
+    async fn the_qr_code_is_only_for_callers_with_the_token() {
+        let (_dir, app) = app(Some(TOKEN), 1 << 20);
+        let get_qr = |auth: Option<String>| {
+            let mut req = Request::get("/qr").header(header::HOST, "100.1.2.3:4456").extension(ConnectInfo(SocketAddr::from(([100, 64, 0, 7], 5000))));
+            if let Some(a) = auth {
+                req = req.header(header::AUTHORIZATION, a);
+            }
+            app.clone().oneshot(req.body(Body::empty()).unwrap())
+        };
+        assert_eq!(get_qr(None).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let res = get_qr(Some(format!("Bearer {TOKEN}"))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        let svg = String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(svg.contains("<svg") && !svg.contains(TOKEN), "the code is an image, not text containing the secret");
+        let bad = app.clone().oneshot(Request::get("/qr").extension(ConnectInfo(SocketAddr::from(([100, 64, 0, 7], 5000)))).header(header::HOST, "a b<").header(header::AUTHORIZATION, format!("Bearer {TOKEN}")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -227,5 +306,64 @@ mod tests {
             let res = app.clone().oneshot(Request::builder().method(method).uri("/upload/x.txt").body(Body::from("x")).unwrap()).await.unwrap();
             assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
+    }
+
+    // ---- SSO gateway
+
+    fn sso_app(group: Option<&str>, token: Option<&str>) -> (tempfile::TempDir, Router) {
+        let dir = tempfile::tempdir().unwrap();
+        let sso = Sso { from: "10.244.0.0/16".parse().unwrap(), group: group.map(String::from) };
+        let opts = Options { token: token.map(String::from), max_upload: 1 << 20, sso: Some(sso) };
+        let router = router(dir_path(&dir), opts, Box::new(|_| {}));
+        (dir, router)
+    }
+
+    fn dir_path(d: &tempfile::TempDir) -> PathBuf {
+        d.path().to_path_buf()
+    }
+
+    async fn put_from(app: &Router, peer: [u8; 4], headers: &[(&str, &str)]) -> StatusCode {
+        let mut req = Request::builder().method(Method::PUT).uri("/upload/f.txt").extension(ConnectInfo(SocketAddr::from((peer, 4000))));
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        app.clone().oneshot(req.body(Body::from("x")).unwrap()).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn the_gateway_vouches_for_signed_in_admins() {
+        let (dir, app) = sso_app(Some("admins"), Some(TOKEN));
+        let gw = [10, 244, 0, 35];
+        let user = [("x-forwarded-user", "jdmldm"), ("x-forwarded-groups", "family,admins")];
+        assert_eq!(put_from(&app, gw, &user).await, StatusCode::OK, "no token needed behind the gateway");
+        assert!(dir.path().join("f.txt").exists());
+        assert_eq!(put_from(&app, gw, &[("x-forwarded-user", "jdmldm"), ("x-forwarded-groups", "/admins")]).await, StatusCode::OK, "Keycloak path-style group names");
+        assert_eq!(put_from(&app, gw, &[("x-forwarded-user", "kid"), ("x-forwarded-groups", "family")]).await, StatusCode::UNAUTHORIZED, "wrong group");
+        assert_eq!(put_from(&app, gw, &[]).await, StatusCode::UNAUTHORIZED, "no identity from the gateway");
+        let bearer = format!("Bearer {TOKEN}");
+        assert_eq!(put_from(&app, gw, &[("authorization", &bearer)]).await, StatusCode::UNAUTHORIZED, "the gateway path does not fall back to the token");
+    }
+
+    #[tokio::test]
+    async fn direct_clients_cannot_forge_the_gateway_headers() {
+        let (dir, app) = sso_app(Some("admins"), Some(TOKEN));
+        let forged = [("x-forwarded-user", "jdmldm"), ("x-forwarded-groups", "admins")];
+        for tailnet_peer in [[100, 74, 16, 89], [100, 93, 80, 45], [192, 168, 1, 5]] {
+            assert_eq!(put_from(&app, tailnet_peer, &forged).await, StatusCode::UNAUTHORIZED, "{tailnet_peer:?}");
+        }
+        assert!(!dir.path().join("f.txt").exists());
+        // Direct clients still work the old way, with the secret.
+        let bearer = format!("Bearer {TOKEN}");
+        assert_eq!(put_from(&app, [100, 74, 16, 89], &[("authorization", &bearer)]).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_qr_behind_the_gateway_is_the_plain_https_address() {
+        let (_dir, app) = sso_app(Some("admins"), Some(TOKEN));
+        let req = Request::get("/qr").extension(ConnectInfo(SocketAddr::from(([10, 244, 0, 35], 4000)))).header(header::HOST, "100.93.80.45:4456").header("x-forwarded-host", "drop.tail6b5a01.ts.net").header("x-forwarded-user", "jdmldm").header("x-forwarded-groups", "admins");
+        let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let svg = String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(svg.contains("<svg") && !svg.contains(TOKEN));
     }
 }

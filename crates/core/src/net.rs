@@ -1,7 +1,7 @@
 //! Small helpers shared by the CLI, the upload page and pairing.
 
 use anyhow::{ensure, Context, Result};
-use std::{net::SocketAddr, path::Path};
+use std::{net::{IpAddr, SocketAddr}, path::Path};
 
 /// `host` or `host:port` -> socket address (`default_port` if none given).
 pub async fn resolve(addr: &str, default_port: u16) -> Result<SocketAddr> {
@@ -64,8 +64,56 @@ pub fn web_token(dir: &Path) -> Result<String> {
     Ok(token)
 }
 
+/// An IP range such as `10.244.0.0/16`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cidr {
+    net: IpAddr,
+    bits: u8,
+}
+
+impl std::str::FromStr for Cidr {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let (ip, bits) = s.split_once('/').context("expected an address range like 10.244.0.0/16")?;
+        let net: IpAddr = ip.parse().context("bad address in range")?;
+        let bits: u8 = bits.parse().context("bad prefix length")?;
+        ensure!(bits <= if net.is_ipv4() { 32 } else { 128 }, "prefix length too long");
+        Ok(Self { net, bits })
+    }
+}
+
+impl Cidr {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        fn num(ip: IpAddr) -> (bool, u128) {
+            match ip {
+                IpAddr::V4(v) => (true, u32::from(v) as u128),
+                IpAddr::V6(v) => (false, u128::from(v)),
+            }
+        }
+        let ((fam_a, a), (fam_b, b)) = (num(self.net), num(ip));
+        let width = if fam_a { 32 } else { 128 };
+        let mask = if self.bits == 0 { 0 } else { (u128::MAX << (width - self.bits as u32)) & if width == 32 { u32::MAX as u128 } else { u128::MAX } };
+        fam_a == fam_b && (a & mask) == (b & mask)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cidr_matches_only_its_range() {
+        let pods: super::Cidr = "10.244.0.0/16".parse().unwrap();
+        for (ip, want) in [("10.244.0.35", true), ("10.244.255.1", true), ("10.245.0.1", false), ("100.74.16.89", false), ("::1", false)] {
+            assert_eq!(pods.contains(ip.parse().unwrap()), want, "{ip}");
+        }
+        assert!("0.0.0.0/0".parse::<super::Cidr>().unwrap().contains("8.8.8.8".parse().unwrap()));
+        assert!("10.0.0.1/32".parse::<super::Cidr>().unwrap().contains("10.0.0.1".parse().unwrap()));
+        assert!("fd00::/8".parse::<super::Cidr>().unwrap().contains("fd12::1".parse().unwrap()));
+        for bad in ["10.0.0.0", "10.0.0.0/33", "x/8", "10.0.0.0/x"] {
+            assert!(bad.parse::<super::Cidr>().is_err(), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

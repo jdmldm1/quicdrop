@@ -33,6 +33,13 @@ CFG="$(as_user sh -c 'echo "${XDG_CONFIG_HOME:-$HOME/.config}"')/quicdrop"
 TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
 HTTP_ARGS=""
 [ -n "$TS_IP" ] && HTTP_ARGS="--http $TS_IP:4456"
+# Optional: put the page behind an SSO gateway. QD_TRUST_PROXY is the gateway's network (for the Keycloak
+# gateway in Kubernetes: the pod range, e.g. 10.244.0.0/16); QD_SSO_GROUP the Keycloak group allowed in.
+# Example: sudo QD_TRUST_PROXY=10.244.0.0/16 QD_SSO_GROUP=admins packaging/linux/install.sh
+# QD_GATEWAY_BIND: a second address for the page that only the gateway can reach, e.g. the node's Kubernetes
+# bridge 10.244.0.1:4456 (pods can connect to it, the LAN and tailnet cannot).
+[ -n "$TS_IP" ] && [ -n "${QD_GATEWAY_BIND:-}" ] && HTTP_ARGS="$HTTP_ARGS --http $QD_GATEWAY_BIND"
+[ -n "$TS_IP" ] && [ -n "${QD_TRUST_PROXY:-}" ] && HTTP_ARGS="$HTTP_ARGS --trust-proxy $QD_TRUST_PROXY${QD_SSO_GROUP:+ --sso-group $QD_SSO_GROUP}"
 
 # Run as the user; the whole system read-only except one writable folder ($1).
 hardening() {

@@ -75,6 +75,15 @@ folder; delete that file and restart to change it), and are refused when a file 
 (anyone on your tailnet can then upload), and for finer control use a Tailscale ACL on TCP 4456. Drop `--http`
 from the service to turn the page off. Paired-device transfers over QUIC are certificate-authenticated.
 
+### Behind an SSO gateway (Keycloak)
+
+`--trust-proxy <CIDR> --sso-group <group>` makes the page accept the user a reverse proxy has already signed
+in (`X-Forwarded-User` / `X-Forwarded-Groups`), with no secret needed, but only for connections from that
+network and only for that group. Anyone connecting from elsewhere cannot forge those headers and still needs
+the secret. The Linux installer takes `QD_TRUST_PROXY`, `QD_SSO_GROUP` and `QD_GATEWAY_BIND` (a second
+address, such as the node's Kubernetes bridge `10.244.0.1:4456`, for the gateway to reach); see its header.
+Caveat: any pod that can reach that address can claim to be the gateway, so only pods you trust should be able to.
+
 ## Android
 
 A native app (`android/`, Kotlin) around the same Rust core (`crates/android`, via JNI). It has a foreground-service

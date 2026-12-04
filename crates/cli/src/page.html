@@ -75,6 +75,9 @@
   .spin { display: inline-block; width: 1rem; height: 1rem; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  #share { display: block; margin: 1.6rem auto 0; font: inherit; font-size: .88rem; color: var(--accent); background: none; border: 0; cursor: pointer; }
+  #qrbox { text-align: center; margin-top: .8rem; color: var(--muted); font-size: .85rem; }
+  #qrbox svg { width: 13rem; height: 13rem; border-radius: 12px; border: 6px solid #fff; box-shadow: var(--shadow); }
   footer { margin-top: 2rem; text-align: center; color: var(--muted); font-size: .8rem; }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -106,6 +109,8 @@
 
   <div id="bar"><span id="summary"></span><button id="clear" type="button">Clear finished</button></div>
   <div id="list"></div>
+  <button id="share" type="button">Show QR code to open this page on another device</button>
+  <div id="qrbox"></div>
   <footer>Files are sent straight to {{HOST}} over your private network.</footer>
 </main>
 
@@ -132,6 +137,14 @@
     const files = [...(e.clipboardData?.files || [])].map(f =>
       f.name === 'image.png' ? new File([f], 'pasted-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.png', { type: f.type }) : f);
     if (files.length) add(files);
+  };
+  $('share').onclick = async () => {
+    const box = $('qrbox');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    try {
+      const r = await fetch('/qr', { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      box.innerHTML = r.ok ? await r.text() + '<p>Scan to open this page</p>' : 'Open the upload link from `qd link` on {{HOST}} first.';
+    } catch { box.textContent = 'Could not load the QR code.'; }
   };
   $('clear').onclick = () => { list.querySelectorAll('.done, .fail').forEach(el => el.remove()); refresh(); };
   window.onbeforeunload = () => (active || queue.length) ? 'Uploads are still running.' : undefined;

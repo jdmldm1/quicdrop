@@ -15,7 +15,7 @@ dirs = "6"
 clap = { version = "4", features = ["derive"] }
 quicdrop-core = { path = "../core" }
 quicdrop-api = { path = "../api" }
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time", "fs", "io-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

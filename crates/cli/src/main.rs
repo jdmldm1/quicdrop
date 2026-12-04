@@ -54,12 +54,20 @@ enum Cmd {
         /// Where received files go (default: ~/quicdrop/received)
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (use your Tailscale address)
+        /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (use your Tailscale address).
+        /// Repeat to listen on more than one address (for example the Kubernetes bridge, for an SSO gateway)
         #[arg(long)]
-        http: Option<SocketAddr>,
+        http: Vec<SocketAddr>,
         /// Let anyone on the network upload to the web page without the token from `qd link`
         #[arg(long, requires = "http")]
         no_web_token: bool,
+        /// Trust a signed-in user passed by a reverse proxy (X-Forwarded-User/-Groups), but only from this
+        /// network, e.g. the Kubernetes pod range 10.244.0.0/16 for the Keycloak gateway
+        #[arg(long, requires = "http")]
+        trust_proxy: Option<net::Cidr>,
+        /// With --trust-proxy: the Keycloak group the user must be in (e.g. admins)
+        #[arg(long, requires = "trust_proxy")]
+        sso_group: Option<String>,
         /// Largest single file the web page accepts, in MiB
         #[arg(long, default_value_t = 20480, requires = "http")]
         max_upload_mib: u64,
@@ -114,9 +122,9 @@ async fn main() -> Result<()> {
         Cmd::Peer(cmd) => peer(cmd, &dir, &id)?,
         Cmd::Devices(cmd) => devices(cmd, &dir, &id)?,
         Cmd::Sync => sync(&dir, &id)?,
-        Cmd::Recv { port, bind, out, http, no_web_token, max_upload_mib } => {
-            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20 };
-            recv(&dir, &id, &format!("{bind}:{port}"), out, http.map(|addr| (addr, opts))).await?
+        Cmd::Recv { port, bind, out, http, no_web_token, trust_proxy, sso_group, max_upload_mib } => {
+            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20, sso: trust_proxy.map(|from| web::Sso { from, group: sso_group }) };
+            recv(&dir, &id, &format!("{bind}:{port}"), out, http, opts).await?
         }
         Cmd::Link { host } => link(&dir, host)?,
         Cmd::Send { peer, files, addr, parallel } => send(&dir, &peer, &files, addr, parallel).await?,
@@ -267,7 +275,7 @@ fn pull_devices(dir: &Path, id: &Identity) -> Result<()> {
     Ok(())
 }
 
-async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http: Option<(SocketAddr, web::Options)>) -> Result<()> {
+async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http: Vec<SocketAddr>, opts: web::Options) -> Result<()> {
     if Peers::load(dir, &id.fingerprint)?.all().is_empty() {
         bail!("no paired devices; run `qd pair`, `qd devices set devices.txt` or `qd peer add`");
     }
@@ -280,8 +288,12 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
         move || Peers::load(&dir, &fingerprint)
     };
     let web = async {
-        match http {
-            Some((addr, opts)) => web::serve(addr, out.clone(), opts, |msg| println!("{msg}")).await,
+        let mut pages = tokio::task::JoinSet::new();
+        for addr in http {
+            pages.spawn(web::serve(addr, out.clone(), opts.clone(), |msg| println!("{msg}")));
+        }
+        match pages.join_next().await {
+            Some(done) => done?,
             None => std::future::pending().await,
         }
     };
