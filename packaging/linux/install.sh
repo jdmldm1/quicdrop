@@ -18,6 +18,11 @@ install -d -o "$USER_NAME" -g "$(id -gn "$USER_NAME")" "$HOME_DIR/quickdrop" "$O
 install -m 0755 "$REPO/target/release/quickdrop" /usr/local/bin/quickdrop
 as_user /usr/local/bin/quickdrop id >/dev/null   # creates the identity on first install
 
+# Upload page on the Tailscale address only (not the LAN). Skipped if Tailscale is not running.
+TS_IP="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
+HTTP_ARGS=""
+[ -n "$TS_IP" ] && HTTP_ARGS="--http $TS_IP:4456"
+
 # Run as the user; the whole system read-only except one writable folder ($1).
 hardening() {
     cat <<EOT
@@ -41,7 +46,7 @@ After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/quickdrop recv --out $OUT
+ExecStart=/usr/local/bin/quickdrop recv --out $OUT $HTTP_ARGS
 Restart=always
 RestartSec=5
 ProtectKernelTunables=yes
@@ -94,4 +99,6 @@ case "$DEVICES" in /*) systemctl enable --now quickdrop-sync.timer ;; esac
 
 sleep 1
 systemctl --no-pager --lines=3 status quickdrop.service || true
-printf '\nReceiving into %s on UDP 4455.\nDevice list: %s.\nAllow UDP 4455 from your tailnet if a firewall is active (ufw: allow in on tailscale0).\n' "$OUT" "$SYNC"
+WEB="${TS_IP:+http://$TS_IP:4456 (Tailscale only)}"
+printf '\nReceiving into %s on UDP 4455.\nUpload page: %s.\nDevice list: %s.\nAllow UDP 4455 and TCP 4456 from your tailnet if a firewall is active (ufw: allow in on tailscale0).\n' \
+    "$OUT" "${WEB:-off (Tailscale not running)}" "$SYNC"

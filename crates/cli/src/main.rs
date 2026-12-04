@@ -1,3 +1,5 @@
+mod web;
+
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use quickdrop_core::{identity, peers, transfer, Identity, Peers, DEFAULT_PORT};
@@ -34,6 +36,9 @@ enum Cmd {
         /// Where received files go (default: ~/quickdrop/received)
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Also serve an upload web page here, e.g. 100.64.0.1:4456 (use your Tailscale address)
+        #[arg(long)]
+        http: Option<SocketAddr>,
     },
     /// Send files to a paired device
     Send {
@@ -74,7 +79,7 @@ async fn main() -> Result<()> {
         Cmd::Peer(cmd) => peer(cmd, &dir, &id)?,
         Cmd::Devices(cmd) => devices(cmd, &dir, &id)?,
         Cmd::Sync => sync(&dir, &id)?,
-        Cmd::Recv { port, bind, out } => recv(&dir, &id, &format!("{bind}:{port}"), out).await?,
+        Cmd::Recv { port, bind, out, http } => recv(&dir, &id, &format!("{bind}:{port}"), out, http).await?,
         Cmd::Send { peer, files, addr } => send(&dir, &id, &peer, &files, addr).await?,
     }
     Ok(())
@@ -136,7 +141,7 @@ fn sync(dir: &Path, id: &Identity) -> Result<()> {
     Ok(())
 }
 
-async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>) -> Result<()> {
+async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http: Option<SocketAddr>) -> Result<()> {
     if Peers::load(dir, &id.fingerprint)?.all().is_empty() {
         bail!("no paired devices; run `quickdrop devices set devices.txt` or `quickdrop peer add`");
     }
@@ -148,8 +153,15 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>) -> Re
         let (dir, fingerprint) = (dir.to_path_buf(), id.fingerprint.clone());
         move || Peers::load(&dir, &fingerprint)
     };
+    let web = async {
+        match http {
+            Some(addr) => web::serve(addr, out.clone(), |msg| println!("{msg}")).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
-        served = transfer::serve(id, load, addr.parse().context("bad --bind/--port")?, out, |msg| println!("{msg}")) => served,
+        served = transfer::serve(id, load, addr.parse().context("bad --bind/--port")?, out.clone(), |msg| println!("{msg}")) => served,
+        served = web => served,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }

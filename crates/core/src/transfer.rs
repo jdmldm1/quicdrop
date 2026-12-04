@@ -51,14 +51,14 @@ async fn read_msg<T: DeserializeOwned>(rx: &mut RecvStream) -> Result<T> {
 }
 
 /// Reduce an untrusted name to a plain file name: no directories, no `..`.
-fn sanitize(name: &str) -> Result<&str> {
+pub fn sanitize(name: &str) -> Result<&str> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
     ensure!(!matches!(base, "" | "." | "..") && !base.contains('\0'), "invalid file name");
     Ok(base)
 }
 
 /// `dir/name`, or `dir/stem (1).ext`, `dir/stem (2).ext`... if it already exists.
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
     let ext = path.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();

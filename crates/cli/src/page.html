@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>quickdrop</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  #zone { border: 2px dashed #888; border-radius: 12px; padding: 2.5rem 1rem; text-align: center; cursor: pointer; }
+  #zone.over { border-color: #2a7; background: #2a72; }
+  .row { margin: .8rem 0; } .row span { word-break: break-all; }
+  progress { width: 100%; height: .6rem; } .ok { color: #2a7; } .err { color: #d33; }
+</style>
+<h1>quickdrop</h1>
+<div id="zone">Drop files here, or tap to choose</div>
+<input id="pick" type="file" multiple hidden>
+<div id="list"></div>
+<script>
+  const zone = document.getElementById('zone'), pick = document.getElementById('pick'), list = document.getElementById('list');
+  const queue = []; let active = 0;
+
+  zone.onclick = () => pick.click();
+  pick.onchange = () => { add(pick.files); pick.value = ''; };
+  zone.ondragover = e => { e.preventDefault(); zone.classList.add('over'); };
+  zone.ondragleave = () => zone.classList.remove('over');
+  zone.ondrop = e => { e.preventDefault(); zone.classList.remove('over'); add(e.dataTransfer.files); };
+
+  function add(files) {
+    for (const file of files) {
+      const row = list.appendChild(document.createElement('div')); row.className = 'row';
+      const label = row.appendChild(document.createElement('span')); label.textContent = file.name;
+      const bar = row.appendChild(document.createElement('progress')); bar.max = 1; bar.value = 0;
+      const note = row.appendChild(document.createElement('div'));
+      queue.push({ file, bar, note, label }); next();
+    }
+  }
+
+  function next() {
+    while (active < 3 && queue.length) {
+      const { file, bar, note, label } = queue.shift(); active++;
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', '/upload/' + encodeURIComponent(file.name));
+      xhr.upload.onprogress = e => { if (e.lengthComputable) bar.value = e.loaded / e.total; };
+      const done = (ok, text) => { active--; note.className = ok ? 'ok' : 'err'; note.textContent = text; if (ok) bar.value = 1; next(); };
+      xhr.onload = () => done(xhr.status === 200, xhr.status === 200 ? 'saved as ' + xhr.responseText : xhr.responseText || 'failed (' + xhr.status + ')');
+      xhr.onerror = () => done(false, 'connection failed');
+      xhr.send(file);
+    }
+  }
+</script>

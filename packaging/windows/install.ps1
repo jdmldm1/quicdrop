@@ -36,8 +36,12 @@ Copy-Item $built $exe -Force
 & $exe --config-dir $cfg id | Out-Null          # make sure the identity exists
 
 # cmd.exe so stdout/stderr land in a log file (a headless task has no console).
-$args = "/c `"`"$exe`" --config-dir `"$cfg`" recv --out `"$Out`" >> `"$log`" 2>&1`""
-$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $args
+#
+# Upload page on the Tailscale address only (not the LAN). Skipped if Tailscale is not found.
+$tsIp = if (Get-Command tailscale -ErrorAction SilentlyContinue) { (& tailscale ip -4 2>$null | Select-Object -First 1) }
+$http = if ($tsIp) { " --http ${tsIp}:4456" } else { '' }
+$taskArgs = "/c `"`"$exe`" --config-dir `"$cfg`" recv --out `"$Out`"$http >> `"$log`" 2>&1`""
+$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $taskArgs
 $trigger = New-ScheduledTaskTrigger -AtStartup
 # S4U: runs as you whether or not you are logged on, without storing your password.
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
@@ -46,10 +50,12 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-# Inbound UDP 4455, only from Tailscale addresses.
+# Inbound UDP 4455 (transfers) and TCP 4456 (upload page), only from Tailscale addresses.
 Get-NetFirewallRule -DisplayName 'quickdrop' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-New-NetFirewallRule -DisplayName 'quickdrop' -Direction Inbound -Protocol UDP -LocalPort 4455 `
-    -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
+foreach ($rule in @(@('UDP', 4455), @('TCP', 4456))) {
+    New-NetFirewallRule -DisplayName 'quickdrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
+        -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
+}
 
 # Keep the shared devices file fresh: `quickdrop sync` (git pull) every 5 minutes.
 # The receiver re-reads the file itself, so new devices are trusted seconds after the pull.
@@ -76,6 +82,7 @@ Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 2
 Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"
 Write-Host "Receiving  : $Out  (UDP 4455, Tailscale addresses only)"
+Write-Host "Upload page: $(if ($tsIp) { "http://${tsIp}:4456" } else { 'off (Tailscale not found)' })"
 Write-Host "Log        : $log"
 if (Test-Path $log) { Get-Content $log -Tail 5 }
 Write-Host "`nUpgrade: git pull; cargo build --release; re-run this script."

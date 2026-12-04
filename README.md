@@ -40,6 +40,17 @@ The installers also set up a timer (systemd timer / scheduled task) that runs `q
 
 Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
 
+## Upload page (any browser)
+
+The installers start the receiver with `--http <tailscale-ip>:4456`. Open `http://<device>:4456` in any
+browser on your tailnet (a phone works), drop files, and they land in the receive folder. From a terminal:
+`curl -T file.zip http://shiloh:4456/upload/file.zip`.
+
+It is bound to the Tailscale address only, never the LAN, and accepts only `PUT` (so another website
+cannot post to it from your browser). It has **no login**: any device on your tailnet can upload.
+Paired-device transfers over QUIC remain certificate-authenticated. Drop `--http` from the service
+to turn the page off.
+
 ## Design
 - Identity: self-signed Ed25519 cert per device (`cert.der`, `key.der` in the config dir).
 - Trust: peers are pinned by SHA-256 certificate fingerprint, both directions. Unpaired devices fail the handshake.
