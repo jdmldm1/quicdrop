@@ -36,6 +36,8 @@ cargo build --release && sudo packaging/linux/install.sh      # logs: journalctl
 # so it uses the same identity as devices.txt. Opens UDP 4455 to Tailscale addresses only.
 cargo build --release; .\packaging\windows\install.ps1      # log: %LOCALAPPDATA%\quickdrop\receiver.log
 ```
+The installers also set up a timer (systemd timer / scheduled task) that runs `quickdrop sync` every 5 minutes, so devices added to `devices.txt` are trusted shortly after they push. This needs `quickdrop devices set` to have been run first.
+
 Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
 
 ## Design

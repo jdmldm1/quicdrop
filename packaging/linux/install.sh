@@ -50,11 +50,62 @@ LockPersonality=yes
 WantedBy=multi-user.target
 UNIT
 
+# Keep the shared devices file fresh: `quickdrop sync` (git pull) every 5 minutes.
+# The receiver re-reads the file itself, so new devices are trusted a few seconds after the pull.
+DEVICES="$(runuser -u "$USER_NAME" -- env HOME="$HOME_DIR" /usr/local/bin/quickdrop devices show 2>/dev/null || true)"
+case "$DEVICES" in
+/*)
+    SYNC_REPO="$(dirname "$DEVICES")"
+    cat > /etc/systemd/system/quickdrop-sync.service <<UNIT
+[Unit]
+Description=quickdrop: pull the shared devices file
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$USER_NAME
+Environment=HOME=$HOME_DIR
+ExecStart=/usr/local/bin/quickdrop sync
+TimeoutStartSec=120
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=$SYNC_REPO
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+UNIT
+    cat > /etc/systemd/system/quickdrop-sync.timer <<UNIT
+[Unit]
+Description=quickdrop: pull the shared devices file every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+RandomizedDelaySec=20
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
+UNIT
+    SYNC=yes
+    ;;
+*)
+    systemctl disable --now quickdrop-sync.timer >/dev/null 2>&1 || true
+    SYNC=no
+    ;;
+esac
+
 systemctl daemon-reload
 systemctl enable quickdrop.service
 systemctl restart quickdrop.service
+[ "$SYNC" = yes ] && systemctl enable --now quickdrop-sync.timer
 sleep 1
 systemctl --no-pager --lines=5 status quickdrop.service || true
 echo
 echo "Receiving into $OUT on UDP 4455."
+if [ "$SYNC" = yes ]; then echo "Device list: pulled from $SYNC_REPO every 5 minutes (systemctl list-timers quickdrop-sync)."; else echo "No devices file set, so no sync timer. Run: quickdrop devices set <devices.txt>, then re-run this installer."; fi
 echo "Allow UDP 4455 from your tailnet if a firewall is active (ufw: allow in on tailscale0)."

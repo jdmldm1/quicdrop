@@ -51,6 +51,27 @@ Get-NetFirewallRule -DisplayName 'quickdrop' -ErrorAction SilentlyContinue | Rem
 New-NetFirewallRule -DisplayName 'quickdrop' -Direction Inbound -Protocol UDP -LocalPort 4455 `
     -RemoteAddress 100.64.0.0/10 -Program $exe -Action Allow -Profile Any | Out-Null
 
+# Keep the shared devices file fresh: `quickdrop sync` (git pull) every 5 minutes.
+# The receiver re-reads the file itself, so new devices are trusted seconds after the pull.
+# This one runs as you while you are logged in (not S4U): git needs your saved GitHub
+# credentials, which Windows only unlocks in a real logon session.
+$syncTask = 'quickdrop-sync'
+$devices = (& $exe --config-dir $cfg devices show) -join ''
+if ($devices -match '^[A-Za-z]:\\|^\\\\') {
+    $syncCmd = "& '$exe' --config-dir '$cfg' sync *>> '$log'"
+    $syncAction = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -Command `"$syncCmd`""
+    $syncTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+    $syncPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    $syncSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $syncTask -Action $syncAction -Trigger $syncTrigger -Principal $syncPrincipal -Settings $syncSettings -Force | Out-Null
+    Write-Host "Device list: pulled from $(Split-Path $devices) every 5 minutes (task $syncTask)"
+} else {
+    Unregister-ScheduledTask -TaskName $syncTask -Confirm:$false -ErrorAction SilentlyContinue
+    Write-Host "No devices file set, so no sync task. Run: quickdrop devices set <devices.txt>, then re-run this script."
+}
+
 Start-ScheduledTask -TaskName $taskName
 Start-Sleep -Seconds 2
 Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"
