@@ -41,4 +41,24 @@ impl Peers {
     pub fn name_for(&self, fingerprint: &str) -> Option<&str> {
         self.peers.iter().find(|(_, p)| p.fingerprint == fingerprint).map(|(n, _)| n.as_str())
     }
+
+    /// Import `name fingerprint [address]` lines (`#` comments allowed), skipping
+    /// the entry that is this device. Returns the names added or updated.
+    pub fn import(&mut self, text: &str, own_fingerprint: &str) -> Result<Vec<String>> {
+        let mut added = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut f = line.split_whitespace();
+            let (Some(name), Some(fp)) = (f.next(), f.next()) else { bail!("line {}: expected `name fingerprint [address]`", n + 1) };
+            if fp.eq_ignore_ascii_case(own_fingerprint) {
+                continue;
+            }
+            self.add(name, fp, f.next().map(String::from))?;
+            added.push(name.to_string());
+        }
+        Ok(added)
+    }
 }

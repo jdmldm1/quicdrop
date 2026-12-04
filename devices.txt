@@ -1,0 +1,4 @@
+# quickdrop devices: <name> <fingerprint> <address>
+# Fingerprints are public (a hash of each device's certificate); private keys never go in this repo.
+# Add your own line from `quickdrop id`, commit, push; others run `git pull && quickdrop peer import devices.txt`.
+shiloh 4318d27cbef3fbcde7f372b712ec80d5b7abd9c490d24714ce0a02c3db788d84 100.93.80.45

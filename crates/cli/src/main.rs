@@ -44,6 +44,8 @@ enum Cmd {
 enum PeerCmd {
     /// Pair with a device: name, its fingerprint, and optionally its address
     Add { name: String, fingerprint: String, #[arg(long)] addr: Option<String> },
+    /// Pair with every device in a devices.txt file (skips this device)
+    Import { file: PathBuf },
     List,
     Rm { name: String },
 }
@@ -71,6 +73,12 @@ async fn main() -> Result<()> {
             peers.add(&name, &fingerprint, addr)?;
             peers.save()?;
             println!("paired with {name}");
+        }
+        Cmd::Peer(PeerCmd::Import { file }) => {
+            let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+            let added = peers.import(&text, &id.fingerprint)?;
+            peers.save()?;
+            println!("paired with: {}", if added.is_empty() { "(nobody new)".into() } else { added.join(", ") });
         }
         Cmd::Peer(PeerCmd::List) => {
             for (n, p) in &peers.peers {

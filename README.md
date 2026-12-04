@@ -11,6 +11,8 @@ cargo build --release          # binary: target/release/quickdrop
 # on each device
 quickdrop id                   # prints this device's fingerprint
 
+# pair everyone listed in devices.txt (git pull first), or one at a time:
+quickdrop peer import devices.txt
 # pair (once, on both sides; --addr is a tailnet IP or MagicDNS name)
 quickdrop peer add bethel <bethel-fingerprint> --addr bethel
 quickdrop peer add shiloh <shiloh-fingerprint> --addr shiloh
