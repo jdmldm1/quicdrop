@@ -1,0 +1,14 @@
+[package]
+name = "quicdrop-android"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "quicdrop_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+anyhow = "1"
+jni = "0.21"
+quicdrop-core = { path = "../core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "fs", "io-util"] }

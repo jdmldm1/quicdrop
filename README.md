@@ -57,6 +57,21 @@ cannot post to it from your browser). It has **no login**: any device on your ta
 Paired-device transfers over QUIC remain certificate-authenticated. Drop `--http` from the service
 to turn the page off.
 
+## Android
+
+A native app (`android/`, Kotlin) around the same Rust core (`crates/android`, via JNI). It has a foreground-service
+receiver (files land in `Downloads/QuicDrop`), a **Share → QuicDrop** target for sending from any app, and a device list
+you can fill by importing `devices.txt` or adding a device by hand. Requires Android 10+ and the Tailscale app running.
+
+```powershell
+# needs Android Studio, SDK + NDK r27, `cargo install cargo-ndk`, and the two rustup android targets
+.\packaging\android\build.ps1      # -> android\app\build\outputs\apk\debug\app-debug.apk
+adb install -r android\app\build\outputs\apk\debug\app-debug.apk
+```
+To pair: open the app, copy its fingerprint, add it to `devices.txt` (name, fingerprint, tailnet address) and push;
+on the phone import the updated `devices.txt` (there is no `git` on Android, so re-import after changes).
+Not done yet: sending whole folders, a progress bar, and a release signing config.
+
 ## Design
 - Identity: self-signed Ed25519 cert per device (`cert.der`, `key.der` in the config dir).
 - Trust: peers are pinned by SHA-256 certificate fingerprint, both directions. Unpaired devices fail the handshake.
@@ -70,4 +85,5 @@ to turn the page off.
 3. [ ] Parallel streams, directory send, throughput tuning for WAN
 4. [ ] Pairing by QR/short code instead of copy-pasting fingerprints
 5. [ ] Flutter UI via flutter_rust_bridge (desktop first)
-6. [ ] Android (share target + foreground service), then iOS (share extension)
+6. [x] Android (share target + foreground service, native app)
+7. [ ] iOS (share extension)

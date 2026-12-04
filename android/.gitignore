@@ -1,0 +1,5 @@
+.gradle/
+build/
+local.properties
+# Built from crates/android with cargo-ndk (see README)
+app/src/main/jniLibs/

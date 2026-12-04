@@ -166,19 +166,11 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
     }
 }
 
-/// `host` or `host:port` -> socket address (default port if none given).
-async fn resolve(addr: &str) -> Result<SocketAddr> {
-    let has_port = addr.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
-    let target = if has_port { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
-    let found = tokio::net::lookup_host(&target).await?.next();
-    found.with_context(|| format!("cannot resolve {target}"))
-}
-
 async fn send(dir: &Path, id: &Identity, peer: &str, files: &[PathBuf], addr: Option<String>) -> Result<()> {
     let peers = Peers::load(dir, &id.fingerprint)?;
     let peer = peers.get(peer).with_context(|| format!("unknown peer {peer}; pair first"))?;
     let addr = addr.or_else(|| peer.addr.clone()).context("no address; pass --addr or save one with `peer add --addr`")?;
-    let conn = transfer::connect(id, &peer.fingerprint, resolve(&addr).await?).await?;
+    let conn = transfer::connect(id, &peer.fingerprint, transfer::resolve(&addr).await?).await?;
 
     for file in files {
         let name = file.display();

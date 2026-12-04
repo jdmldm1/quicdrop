@@ -81,6 +81,14 @@ async fn hash_bytes(file: &mut File, hasher: &mut blake3::Hasher, mut n: u64, bu
 // ---------------------------------------------------------------- sending
 
 /// Connect to a paired peer; fails unless it presents `peer_fingerprint`.
+/// `host` or `host:port` -> socket address (default port if none given).
+pub async fn resolve(addr: &str) -> Result<SocketAddr> {
+    let has_port = addr.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    let target = if has_port { addr.to_string() } else { format!("{addr}:{}", crate::DEFAULT_PORT) };
+    let found = tokio::net::lookup_host(&target).await?.next();
+    found.with_context(|| format!("cannot resolve {target}"))
+}
+
 pub async fn connect(id: &Identity, peer_fingerprint: &str, addr: SocketAddr) -> Result<Connection> {
     let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
     let mut endpoint = Endpoint::client(bind.parse()?)?;
