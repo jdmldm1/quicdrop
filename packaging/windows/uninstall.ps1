@@ -10,4 +10,11 @@ Get-Process qd, quickdrop -ErrorAction SilentlyContinue | Stop-Process -Force
 foreach ($name in 'QuicDrop', 'quickdrop') {
     Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
+# Take `qd` back off your user PATH.
+$binDir = Join-Path $env:LOCALAPPDATA 'quicdrop\bin'
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($userPath) {
+    $kept = ($userPath -split ';') | Where-Object { $_ -and $_ -ne $binDir }
+    [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
+}
 Write-Host 'Removed the tasks and firewall rule. Your identity, devices and received files were left alone.'

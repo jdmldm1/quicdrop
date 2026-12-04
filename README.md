@@ -40,6 +40,7 @@ cargo build --release; .\packaging\windows\install.ps1      # log: %LOCALAPPDATA
 The installers also set up a timer (systemd timer / scheduled task) that runs `qd sync` every 5 minutes,
 so devices added to `devices.txt` are trusted shortly after they push. This needs `qd devices set` to have
 been run first. Upgrade by rebuilding and re-running the installer. Windows removal: `packaging\windows\uninstall.ps1`.
+Both installers put `qd` on your PATH (`/usr/local/bin` on Linux, your user PATH on Windows; open a new terminal after the first Windows install).
 
 **Upgrading from the old name (`quickdrop`):** just re-run the installer. It removes the old services and
 binary and moves the old config and received-files folders over, so the device keeps its identity and

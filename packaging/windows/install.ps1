@@ -49,6 +49,14 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
 Get-Process qd -ErrorAction SilentlyContinue | Stop-Process -Force
 New-Item -ItemType Directory -Force $binDir, $Out | Out-Null
 Copy-Item $built $exe -Force
+
+# Put `qd` on your PATH (user level, so no machine-wide change). New terminals pick it up.
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($userPath -split ';') -notcontains $binDir) {
+    $newPath = if ($userPath) { "$userPath;$binDir" } else { $binDir }
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+}
+if (($env:Path -split ';') -notcontains $binDir) { $env:Path += ";$binDir" }   # this window too
 & $exe --config-dir $cfg id | Out-Null          # make sure the identity exists
 
 # cmd.exe so stdout/stderr land in a log file (a headless task has no console).
