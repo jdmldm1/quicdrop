@@ -134,7 +134,7 @@ jobs:
           $own = Join-Path 'apks' 'apk-${{ matrix.node }}'
           $apk = @(Get-ChildItem $own -Filter *.apk -ErrorAction SilentlyContinue) + @(Get-ChildItem apks -Recurse -Filter *.apk -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $apk) { Write-Host 'no app was built; leaving the published one alone'; exit 0 }
-          $cfg = ((& .\target\release\qd.exe status) -match '^config\s+(.+)$' | ForEach-Object { $Matches[1].Trim() } | Select-Object -First 1)
+          $cfg = ((& .\target\release\qd.exe status | Where-Object { $_ -match '^config\s' } | Select-Object -First 1) -replace '^config\s+', '').Trim()
           New-Item -ItemType Directory -Force (Join-Path $cfg 'apk') | Out-Null
           Copy-Item $apk.FullName (Join-Path $cfg 'apk\quicdrop.apk.tmp') -Force
           Move-Item (Join-Path $cfg 'apk\quicdrop.apk.tmp') (Join-Path $cfg 'apk\quicdrop.apk') -Force
