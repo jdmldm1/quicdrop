@@ -209,6 +209,22 @@
   function start({ file, el }) {
     active++; el.classList.remove('fail', 'done');
     const fill = el.querySelector('.fill'); fill.style.width = '0';
+    label(el, 'Checking…', 'spin');
+    const headers = token ? { Authorization: 'Bearer ' + token } : {};
+    fetch('/check', { headers, cache: 'no-store' }).then(r => {
+      if (r.status === 401) return fail(el, 'Not allowed: open the upload link from `qd link` on {{HOST}}', file);
+      if (!r.ok && r.status !== 204) return fail(el, 'Not available (' + r.status + ')', file);
+      upload(file, el, fill);
+    }).catch(() => fail(el, 'Cannot reach {{HOST}}: is it running, and are you on its network?', file));
+  }
+
+  function fail(el, text, file) {
+    active--; el.classList.add('fail');
+    label(el, text, '✕', () => { queue.push({ file, el }); label(el, 'Waiting…', ''); next(); refresh(); });
+    next(); refresh();
+  }
+
+  function upload(file, el, fill) {
     const xhr = new XMLHttpRequest(), t0 = performance.now();
     xhr.open('PUT', '/upload/' + encodeURIComponent(file.name));
     if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
@@ -229,7 +245,7 @@
     xhr.onload = () => xhr.status === 200
       ? finish(true, (xhr.responseText === file.name ? 'Saved' : 'Saved as ' + xhr.responseText) + ' · ' + size(file.size))
       : finish(false, xhr.status === 401 ? 'Not allowed: open the upload link from `qd link` on {{HOST}}' : xhr.responseText || 'Failed (' + xhr.status + ')');
-    xhr.onerror = () => finish(false, 'Connection lost');
+    xhr.onerror = () => finish(false, 'Connection lost (the receiver may have restarted, or the link has no secret): press Retry');
     xhr.send(file);
   }
 </script>

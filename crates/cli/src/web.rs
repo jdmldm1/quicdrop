@@ -65,7 +65,7 @@ fn hostname() -> String {
 fn router(out: PathBuf, opts: Options, log: Box<dyn Fn(String) + Send + Sync>) -> Router {
     let page = include_str!("page.html").replace("{{HOST}}", &hostname());
     let ctx = Arc::new(Ctx { out, opts, uploads: AtomicU64::new(0), log, page });
-    Router::new().route("/", get(page_html)).route("/qr", get(qr)).route("/app.apk", get(apk)).route("/upload/{name}", put(upload)).with_state(ctx)
+    Router::new().route("/", get(page_html)).route("/qr", get(qr)).route("/app.apk", get(apk)).route("/check", get(check)).route("/upload/{name}", put(upload)).with_state(ctx)
 }
 
 /// Serve the upload page on `addr` until an error. If the address is not available yet
@@ -113,6 +113,13 @@ async fn qr(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<SocketAd
     let code = qrcode::QrCode::new(url.as_bytes()).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let svg = code.render::<qrcode::render::svg::Color>().min_dimensions(240, 240).dark_color(qrcode::render::svg::Color("#0f172a")).light_color(qrcode::render::svg::Color("#ffffff")).build();
     Ok(([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-store")], svg))
+}
+
+/// 204 if the caller may upload, 401 if not. The page asks before sending a file, because a server that
+/// refuses a large body early makes the browser report "connection lost" instead of "not allowed".
+async fn check(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Result<StatusCode, Failure> {
+    authorize(&ctx, &headers, peer).ok_or((StatusCode::UNAUTHORIZED, "missing or wrong upload token".to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The Android app, built and published by the deploy workflow. Same protection as everything else
@@ -248,6 +255,23 @@ mod tests {
         let res = app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
         let status = res.status();
         (status, String::from_utf8(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_check_tells_the_page_whether_it_may_upload() {
+        let (_dir, app) = app(Some(TOKEN), 1 << 20);
+        let ask = |auth: Option<String>| {
+            let app = app.clone();
+            async move {
+                let mut req = Request::builder().uri("/check").extension(ConnectInfo(SocketAddr::from(([100, 64, 0, 7], 5000))));
+                if let Some(a) = auth {
+                    req = req.header(header::AUTHORIZATION, a);
+                }
+                app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status()
+            }
+        };
+        assert_eq!(ask(None).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(ask(Some(format!("Bearer {TOKEN}"))).await, StatusCode::NO_CONTENT);
     }
 
     #[tokio::test]
