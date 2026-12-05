@@ -29,6 +29,8 @@ use tokio::io::AsyncWriteExt;
 pub struct Options {
     /// Required as a bearer token on uploads; `None` leaves the page open to the whole tailnet.
     pub token: Option<String>,
+    /// Uploads from a Tailscale address (100.64.0.0/10) need no token: the tailnet already authenticated the device.
+    pub tailnet: bool,
     /// Largest single upload, in bytes.
     pub max_upload: u64,
     /// Accept the signed-in user an SSO gateway passes along (see [`Sso`]).
@@ -171,6 +173,9 @@ fn authorize(ctx: &Ctx, headers: &HeaderMap, peer: SocketAddr) -> Option<Who> {
             return allowed.then(|| Who::Sso(user.chars().filter(|c| c.is_alphanumeric() || matches!(c, '@' | '.' | '-' | '_')).take(64).collect()));
         }
     }
+    if ctx.opts.tailnet && matches!(peer.ip(), std::net::IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])) {
+        return Some(Who::Open);
+    }
     let Some(token) = &ctx.opts.token else { return Some(Who::Open) };
     let sent = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     sent.is_some_and(|got| net::secret_eq(got.trim(), token)).then_some(Who::Open)
@@ -245,7 +250,7 @@ mod tests {
 
     fn app(token: Option<&str>, max: u64) -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
-        let opts = Options { token: token.map(String::from), max_upload: max, sso: None, apk: None };
+        let opts = Options { token: token.map(String::from), tailnet: false, max_upload: max, sso: None, apk: None };
         let router = router(dir.path().to_path_buf(), opts, Box::new(|_| {}));
         (dir, router)
     }
@@ -279,6 +284,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tailscale_addresses_may_upload_without_the_token_but_others_may_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = Options { token: Some(TOKEN.into()), tailnet: true, max_upload: 1 << 20, sso: None, apk: None };
+        let app = router(dir.path().to_path_buf(), opts, Box::new(|_| {}));
+        let from = |ip: [u8; 4]| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder().method(Method::PUT).uri("/upload/t.txt").extension(ConnectInfo(SocketAddr::from((ip, 5000))));
+                app.oneshot(req.body(Body::from("hi")).unwrap()).await.unwrap().status()
+            }
+        };
+        assert_eq!(from([100, 93, 80, 45]).await, StatusCode::OK);
+        assert_eq!(from([192, 168, 1, 50]).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(from([100, 128, 0, 1]).await, StatusCode::UNAUTHORIZED, "just outside 100.64.0.0/10");
+    }
+
+    #[tokio::test]
     async fn uploads_need_the_token() {
         let (dir, app) = app(Some(TOKEN), 1 << 20);
         let ok = format!("Bearer {TOKEN}");
@@ -304,7 +326,7 @@ mod tests {
     async fn the_android_app_is_downloadable_only_with_the_token() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("quicdrop.apk");
-        let opts = Options { token: Some(TOKEN.into()), max_upload: 1 << 20, sso: None, apk: Some(file.clone()) };
+        let opts = Options { token: Some(TOKEN.into()), tailnet: false, max_upload: 1 << 20, sso: None, apk: Some(file.clone()) };
         let app = router(dir.path().to_path_buf(), opts, Box::new(|_| {}));
         let get = |auth: Option<String>| {
             let mut req = Request::get("/app.apk").extension(ConnectInfo(SocketAddr::from(([100, 64, 0, 7], 5000))));
@@ -383,7 +405,7 @@ mod tests {
     fn sso_app(group: Option<&str>, token: Option<&str>) -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
         let sso = Sso { from: "10.244.0.0/16".parse().unwrap(), group: group.map(String::from) };
-        let opts = Options { token: token.map(String::from), max_upload: 1 << 20, sso: Some(sso), apk: None };
+        let opts = Options { token: token.map(String::from), tailnet: false, max_upload: 1 << 20, sso: Some(sso), apk: None };
         let router = router(dir_path(&dir), opts, Box::new(|_| {}));
         (dir, router)
     }

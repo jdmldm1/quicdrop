@@ -66,6 +66,9 @@ enum Cmd {
         /// Let anyone on the network upload to the web page without the token from `qd link`
         #[arg(long, requires = "http")]
         no_web_token: bool,
+        /// Require the token even from Tailscale addresses (by default a device on your tailnet may upload without it)
+        #[arg(long, requires = "http")]
+        no_trust_tailscale: bool,
         /// Trust a signed-in user passed by a reverse proxy (X-Forwarded-User/-Groups), but only from this
         /// network, e.g. the Kubernetes pod range 10.244.0.0/16 for the Keycloak gateway
         #[arg(long, requires = "http")]
@@ -213,8 +216,8 @@ async fn main() -> Result<()> {
         Cmd::Peer(cmd) => peer(cmd, &dir, &id)?,
         Cmd::Devices(cmd) => devices(cmd, &dir, &id)?,
         Cmd::Sync => sync(&dir, &id).await?,
-        Cmd::Recv { port, bind, out, http, no_web_token, trust_proxy, sso_group, max_upload_mib, outbox, no_outbox } => {
-            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, max_upload: max_upload_mib << 20, sso: trust_proxy.map(|from| web::Sso { from, group: sso_group }), apk: Some(dir.join("apk").join("quicdrop.apk")) };
+        Cmd::Recv { port, bind, out, http, no_web_token, no_trust_tailscale, trust_proxy, sso_group, max_upload_mib, outbox, no_outbox } => {
+            let opts = web::Options { token: if no_web_token { None } else { Some(net::web_token(&dir)?) }, tailnet: !no_trust_tailscale, max_upload: max_upload_mib << 20, sso: trust_proxy.map(|from| web::Sso { from, group: sso_group }), apk: Some(dir.join("apk").join("quicdrop.apk")) };
             let outbox = if no_outbox { None } else { outbox.or_else(outbox::default_root) };
             recv(&dir, &id, &format!("{bind}:{port}"), out, http, opts, outbox).await?
         }
