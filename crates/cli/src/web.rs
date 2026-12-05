@@ -206,7 +206,11 @@ async fn upload(State(ctx): State<Arc<Ctx>>, ConnectInfo(peer): ConnectInfo<Sock
     let (mut total, mut since_check) = (0u64, 0u64);
     let mut bytes = body.into_data_stream();
     while let Some(chunk) = bytes.next().await {
-        let chunk = chunk.map_err(|e| fail(&e))?;
+        let chunk = chunk.map_err(|e| {
+            // The browser closed the connection (or the network dropped it) part-way: say so, with how far it got.
+            (ctx.log)(format!("upload of {name} from {peer} ended after {} of {} bytes: {e}", total, declared.map_or("?".into(), |d| d.to_string())));
+            fail(&e)
+        })?;
         total += chunk.len() as u64;
         since_check += chunk.len() as u64;
         if total > ctx.opts.max_upload {
