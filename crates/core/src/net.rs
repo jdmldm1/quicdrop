@@ -19,18 +19,19 @@ pub async fn resolve(addr: &str, default_port: u16) -> Result<SocketAddr> {
     found.with_context(|| format!("cannot resolve {target}"))
 }
 
-static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static NAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Use this name for the device instead of the host name (Android has no host name worth showing).
 pub fn set_device_name(name: &str) {
-    let _ = NAME.set(name.to_string());
+    *NAME.lock().unwrap() = Some(name.to_string());
 }
 
 /// This device's name: the host name, lowercase, plain characters only.
 pub fn device_name() -> String {
     let raw = NAME
-        .get()
-        .cloned()
+        .lock()
+        .unwrap()
+        .clone()
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
