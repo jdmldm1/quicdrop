@@ -24,7 +24,7 @@ const CHUNK: usize = 1 << 20;
 const MAX_MSG: usize = 64 * 1024;
 const MAX_DEPTH: usize = 64;
 
-pub(crate) type Log = Arc<dyn Fn(String) + Send + Sync>;
+pub type Log = Arc<dyn Fn(String) + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 struct Header {
@@ -128,7 +128,7 @@ pub async fn connect(id: &Identity, peer_fingerprint: &str, addr: SocketAddr) ->
 pub async fn connect_peer(id: &Identity, peer: &crate::Peer, addr: Option<&str>) -> Result<Connection> {
     let addrs: Vec<String> = match addr {
         Some(a) => vec![a.to_string()],
-        None => peer.addresses().into_iter().map(String::from).collect(),
+        None => peer.addresses_live(),
     };
     ensure!(!addrs.is_empty(), "no address known for this device; pass one explicitly");
     let mut last = anyhow::anyhow!("no address");
@@ -272,6 +272,7 @@ pub async fn serve(
 ) -> Result<()> {
     let trust: Trust = Arc::new(RwLock::new(load()?.trust_map()));
     let endpoint = Endpoint::server(tls::server_config(id, trust.clone())?, bind)?;
+    crate::discover::start(&id.fingerprint, bind.port());
     let log: Log = Arc::new(log);
     let reload = tokio::spawn(reload_peers(load, trust.clone(), log.clone()));
     let served = run(endpoint, trust, out_dir, log).await;

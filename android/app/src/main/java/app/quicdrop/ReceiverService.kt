@@ -4,14 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.MediaStore
 import java.io.File
 
 /**
@@ -27,6 +24,10 @@ class ReceiverService : Service() {
         }
     }
 
+    private var web: UploadServer? = null
+    private var watcher: Watcher? = null
+    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -40,12 +41,18 @@ class ReceiverService : Service() {
         val note = Notification.Builder(this, "receiver")
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("QuicDrop is receiving")
-            .setContentText("Listening on UDP ${PORT} (needs Tailscale running)")
+            .setContentText("Listening on UDP $PORT")
             .setContentIntent(open)
             .setOngoing(true)
             .build()
         startForeground(1, note)
 
+        // Finding devices on the local network needs multicast, which Android filters out unless asked.
+        if (multicast == null) {
+            multicast = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                .createMulticastLock("quicdrop").apply { setReferenceCounted(false); acquire() }
+        }
+        Native.setName(ownName(this))
         val error = Native.startReceiver(configDir(this), receivedDir(this).path, PORT)
         if (error.isNotEmpty()) {
             Status.add("could not start receiver: $error")
@@ -53,12 +60,23 @@ class ReceiverService : Service() {
             return START_NOT_STICKY
         }
         running = true
+        applySettings()
         handler.removeCallbacks(pump)
         handler.post(pump)
         return START_STICKY
     }
 
+    /** The optional parts follow the settings every time the service is (re)started. */
+    private fun applySettings() {
+        web?.stop(); web = null
+        if (Prefs.bool(this, Prefs.WEB)) web = UploadServer(this).also { it.start() }
+        watcher?.stop(); watcher = null
+        if (Prefs.bool(this, Prefs.WATCH)) watcher = Watcher(this).also { it.start() }
+    }
+
     override fun onDestroy() {
+        web?.stop(); watcher?.stop()
+        multicast?.release(); multicast = null
         running = false
         handler.removeCallbacks(pump)
         Native.stopReceiver()
@@ -71,21 +89,7 @@ class ReceiverService : Service() {
         if (!line.startsWith("received ")) return
         val path = line.removePrefix("received ").substringBeforeLast(" from ")
         val file = File(path)
-        if (file.exists() && publish(file)) Status.add("saved ${file.name} to Downloads/QuicDrop")
-    }
-
-    /** Copy into Downloads/QuicDrop and remove the private copy. */
-    private fun publish(file: File): Boolean = try {
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/QuicDrop")
-        }
-        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
-        contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
-        file.delete()
-    } catch (e: Exception) {
-        Status.add("could not move ${file.name} to Downloads: ${e.message}")
-        false
+        if (file.exists() && publishToDownloads(this, file)) Status.add("saved ${file.name} to Downloads/QuicDrop")
     }
 
     companion object {

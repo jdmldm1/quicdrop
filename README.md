@@ -56,6 +56,11 @@ for several subnets; Linux: allow UDP 4455 in your firewall). The upload web pag
 UDP 4455 directly (QUIC, no relay), and a device's address should be stable, such as a DHCP reservation;
 if it changes the device announces the new one at its next sync.
 
+**Finding devices by themselves:** running receivers advertise themselves on the local network (mDNS, UDP 5353),
+and `qd send` and the list sync try wherever a paired device was just seen before its saved addresses. So on one
+network, or a phone's hotspot, nobody types an address. This is only a hint of where to try: every connection is still
+checked against the paired device's certificate.
+
 ## Run the receiver at all times
 
 Receives into `~/quicdrop/received` (UDP 4455), starts at boot, restarts if it dies.
@@ -127,18 +132,23 @@ Caveat: any pod that can reach that address can claim to be the gateway, so only
 
 ## Android
 
-A native app (`android/`, Kotlin) around the same Rust core (`crates/android`, via JNI). It has a foreground-service
-receiver (files land in `Downloads/QuicDrop`), a **Share → QuicDrop** target for sending from any app, and a device list
-you can fill by importing `devices.txt` or adding a device by hand. Requires Android 10+ and the Tailscale app running.
+A native app (`android/`, Kotlin) around the same Rust core (`crates/android`, via JNI). Requires Android 10+.
+Get it from the **Download the Android app** button on any device's upload page (see above), or build it:
 
 ```powershell
 # needs Android Studio, SDK + NDK r27, `cargo install cargo-ndk`, and the two rustup android targets
-.\packaging\android\build.ps1      # -> android\app\build\outputs\apk\debug\app-debug.apk
-adb install -r android\app\build\outputs\apk\debug\app-debug.apk
+.\packagingndroiduild.ps1      # -> androidppuild\outputspk\debugpp-debug.apk
+adb install -r androidppuild\outputspk\debugpp-debug.apk
 ```
-To pair: open the app, copy its fingerprint and add it on any other device with `qd peer add phone <fingerprint> --addr <phone ip>`;
-the phone learns the rest of the mesh by itself while its receiver runs.
-Not done yet: sending whole folders, a progress bar, and a release signing config.
+- **Pairing:** *Scan a code* (the QR that `qd pair` shows), *Show my code* (another device scans it, or runs `qd pair '<link>'`), or
+  paste a link. Tapping a `quicdrop://pair?...` link also works. Pair with any one device and the rest follow (see "The device mesh").
+- **Receive:** a foreground service saving to `Downloads/QuicDrop`; a Quick Settings tile turns it on and off, and an option starts it
+  when the device boots. Devices on the same network are found by themselves (Tailscale is optional).
+- **Browser upload page:** an option serves the same drop page as the computers (TCP 4456, secret in the link) so anyone with a
+  browser can send files to the phone; *Show the upload page link* gives a QR code.
+- **Send:** **Share → QuicDrop** from any app. Mark a device as the default (★) and an option makes Share go straight to it,
+  and another sends new pictures from a folder (default `Pictures/Screenshots`) to it automatically.
+- Not done yet: sending whole folders, a progress bar, and a release signing config.
 
 ## Design
 - Identity: self-signed Ed25519 cert per device (`cert.der`, `key.der` in the config dir).

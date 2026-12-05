@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use jni::{objects::{JClass, JString}, sys::{jint, jstring}, JNIEnv};
-use quicdrop_core::{peers, transfer, Identity, Peers};
+use quicdrop_core::{mesh, net, pair, peers, transfer, Identity, Peers};
 use std::{collections::VecDeque, path::{Path, PathBuf}, sync::{Mutex, OnceLock}};
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -155,3 +155,89 @@ pub extern "system" fn Java_app_quicdrop_Native_drainLog(mut env: JNIEnv, _: JCl
     reply(&mut env, &lines.join("\n"))
 }
 
+
+/// Name this device is known by on the others (Android has no useful host name).
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_setName(mut env: JNIEnv, _: JClass, name: JString) {
+    net::set_device_name(&text(&mut env, &name));
+}
+
+/// Where other devices can reach this one right now (comma separated).
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_addresses(mut env: JNIEnv, _: JClass) -> jstring {
+    reply(&mut env, &net::local_addrs().join(","))
+}
+
+/// Pair with the device that showed `link` (the text of its QR code). Blocking.
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_pairJoin(mut env: JNIEnv, _: JClass, dir: JString, link: JString) -> jstring {
+    let (dir, link) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &link));
+    let result = runtime().block_on(async {
+        let id = Identity::load_or_create(&dir)?;
+        let offer = pair::Offer::parse(&link)?;
+        let name = pair::join(&id, &dir, &offer, &net::device_name()).await?;
+        // Share the device list right away; the receiver does it every 30 s anyway.
+        let _ = mesh::sync_once(&id, &dir, &(std::sync::Arc::new(log) as transfer::Log)).await;
+        log(format!("paired with {name}"));
+        Ok(())
+    });
+    outcome(&mut env, result)
+}
+
+/// The pairing wait in progress: its task and its outcome (see `pairPoll`).
+type Pairing = (JoinHandle<()>, std::sync::Arc<Mutex<String>>);
+static PAIRING: Mutex<Option<Pairing>> = Mutex::new(None);
+
+/// Start waiting (5 minutes) for another device to pair. Returns the `quicdrop://pair?...` link to show as
+/// a QR code, or `error: ...`. Poll [`pairPoll`] for the outcome.
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_pairStart(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
+    let dir = PathBuf::from(text(&mut env, &dir));
+    let started = (|| -> Result<String> {
+        let id = Identity::load_or_create(&dir)?;
+        let addr = net::local_addrs().into_iter().next().context("no network address: connect to Wi-Fi or Tailscale first")?;
+        let offer = pair::Offer::new(&net::device_name(), &id.fingerprint, &addr)?;
+        let link = offer.uri();
+        let outcome = std::sync::Arc::new(Mutex::new(String::new()));
+        let slot = outcome.clone();
+        let task = runtime().spawn(async move {
+            let bind = format!("0.0.0.0:{}", quicdrop_core::PAIR_PORT).parse().unwrap();
+            let result = pair::host(&id, &dir, bind, &offer, std::time::Duration::from_secs(300)).await;
+            *slot.lock().unwrap() = match result {
+                Ok(joined) => format!("ok:{}", joined.name),
+                Err(e) => format!("err:{e:#}"),
+            };
+        });
+        if let Some((old, _)) = PAIRING.lock().unwrap().replace((task, outcome)) {
+            old.abort();
+        }
+        Ok(link)
+    })();
+    reply(&mut env, &started.unwrap_or_else(|e| format!("error: {e:#}")))
+}
+
+/// "" while waiting, `ok:<name>` once a device paired, `err:<why>` if it failed or timed out.
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_pairPoll(mut env: JNIEnv, _: JClass) -> jstring {
+    let state = PAIRING.lock().unwrap().as_ref().map(|(_, o)| o.lock().unwrap().clone()).unwrap_or_default();
+    reply(&mut env, &state)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_pairCancel(_: JNIEnv, _: JClass) {
+    if let Some((task, _)) = PAIRING.lock().unwrap().take() {
+        task.abort();
+    }
+}
+
+/// Swap device lists with the paired devices now (blocking); returns a one-line summary.
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_syncNow(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
+    let dir = PathBuf::from(text(&mut env, &dir));
+    let summary = runtime().block_on(async {
+        let id = Identity::load_or_create(&dir)?;
+        let round = mesh::sync_once(&id, &dir, &(std::sync::Arc::new(log) as transfer::Log)).await?;
+        anyhow::Ok(format!("reached {} of {} device(s)", round.reached, round.total))
+    });
+    reply(&mut env, &summary.unwrap_or_else(|e| format!("error: {e:#}")))
+}

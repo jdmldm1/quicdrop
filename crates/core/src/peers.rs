@@ -18,6 +18,17 @@ impl Peer {
     pub fn addresses(&self) -> Vec<&str> {
         self.addr.iter().chain(&self.alt).map(String::as_str).collect()
     }
+
+    /// Like [`Peer::addresses`], but with wherever the device was just seen on the local network first.
+    pub fn addresses_live(&self) -> Vec<String> {
+        let mut all = crate::discover::live(&self.fingerprint);
+        for a in self.addresses() {
+            if !all.iter().any(|x| x == a) {
+                all.push(a.to_string());
+            }
+        }
+        all
+    }
 }
 
 /// Trusted fingerprint -> device name.

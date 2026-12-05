@@ -74,7 +74,7 @@ RestartSec=5
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 $(hardening "$HOME_DIR/quicdrop $CFG")
 
 [Install]

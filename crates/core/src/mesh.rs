@@ -216,8 +216,8 @@ async fn exchange_at(id: &Identity, dir: &Path, fingerprint: &str, addr: &str) -
 /// were new to us.
 pub async fn exchange(id: &Identity, dir: &Path, peer: &crate::Peer) -> Result<usize> {
     let mut last = anyhow!("no address known for this device");
-    for addr in peer.addresses() {
-        match tokio::time::timeout(Duration::from_secs(6), exchange_at(id, dir, &peer.fingerprint, addr)).await {
+    for addr in peer.addresses_live() {
+        match tokio::time::timeout(Duration::from_secs(6), exchange_at(id, dir, &peer.fingerprint, &addr)).await {
             Ok(Ok(changed)) => return Ok(changed),
             Ok(Err(e)) => last = e.context(addr.to_string()),
             Err(_) => last = anyhow!("{addr}: timed out"),

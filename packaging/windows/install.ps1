@@ -84,12 +84,12 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-# Inbound UDP 4455 (transfers), TCP 4456 (upload page) and UDP 4457 (only used while `qd pair` waits),
+# Inbound UDP 4455 (transfers), TCP 4456 (upload page) UDP 4457 (only used while `qd pair` waits) and UDP 5353 (finding devices on the network),
 # only from $AllowFrom.
 foreach ($name in 'quickdrop', 'QuicDrop') {
     Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
-foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457))) {
+foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457), @('UDP', 5353))) {
     New-NetFirewallRule -DisplayName 'QuicDrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
         -RemoteAddress ($AllowFrom -split ',') -Program $exe -Action Allow -Profile Any | Out-Null
 }

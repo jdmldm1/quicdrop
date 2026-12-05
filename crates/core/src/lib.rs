@@ -5,6 +5,7 @@
 //! of every connection must present a pinned certificate (mutual TLS).
 
 pub mod identity;
+pub mod discover;
 pub mod mesh;
 pub mod net;
 pub mod pair;
