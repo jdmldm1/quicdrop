@@ -95,7 +95,7 @@ async fn received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<imp
             Some((modified, serde_json::json!({ "name": name, "size": meta.len(), "dir": meta.is_dir(), "modified": modified })))
         })
         .collect();
-    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.sort_by_key(|item| std::cmp::Reverse(item.0));
     let list: Vec<_> = items.into_iter().take(12).map(|(_, v)| v).collect();
     Ok(([(header::CONTENT_TYPE, "application/json")], serde_json::json!({ "folder": ctx.out.display().to_string(), "files": list }).to_string()))
 }

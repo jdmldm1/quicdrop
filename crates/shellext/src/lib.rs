@@ -190,8 +190,10 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 }
 
+/// # Safety
+/// Called by COM with valid pointers: `clsid` and `iid` point at GUIDs, `object` at a place for the interface.
 #[no_mangle]
-pub extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> HRESULT {
+pub unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> HRESULT {
     unsafe {
         if clsid.is_null() || *clsid != CLSID_QUICDROP {
             return CLASS_E_CLASSNOTAVAILABLE;
