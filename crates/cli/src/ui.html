@@ -59,6 +59,18 @@
   #drop b { display: block; font-size: 1.1rem; }
   #drop span { display: block; color: var(--muted); font-size: .9rem; margin: .2rem 0 .9rem; }
 
+  .head { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .5rem; }
+  .head label.cap { margin: 0; }
+  .small { padding: .35rem .9rem; font-size: .85rem; }
+  #recv .empty { color: var(--muted); font-size: .92rem; margin: .2rem 0 0; }
+  #recv button.file {
+    display: grid; grid-template-columns: 1fr auto; gap: 0 .8rem; width: 100%; text-align: left; font: inherit; color: inherit;
+    background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: .55rem .8rem; margin-top: .4rem;
+  }
+  #recv button.file:hover { border-color: var(--accent); background: var(--accent-soft); }
+  #recv .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  #recv .when { color: var(--muted); font-size: .82rem; white-space: nowrap; }
+  #recv .path { color: var(--muted); font-size: .78rem; margin: .6rem 0 0; word-break: break-all; }
   ul { list-style: none; margin: 0; padding: 0; }
   #log:empty { display: none; }
   #log { margin-top: 1.2rem; }
@@ -94,6 +106,12 @@
     <div class="row"><button id="sendtxt" class="primary" type="button">Send text</button><button id="sendclip" class="secondary" type="button">Send my clipboard</button></div>
   </div>
 
+  <div id="recv" class="card">
+    <div class="head"><label class="cap">Received</label><button id="openfolder" class="secondary small" type="button">Open folder</button></div>
+    <div id="rlist"><p class="empty">Nothing received yet.</p></div>
+    <p class="path" id="rpath"></p>
+  </div>
+
   <ul id="log"></ul>
 </main>
 <script>
@@ -126,6 +144,42 @@ async function clip(text, what) {
   const r = await fetch('/api/clip/' + encodeURIComponent(dev.value), { method: 'POST', headers: auth, body: text });
   const li = say(''); mark(li, r.ok, r.ok ? what + ' sent to ' + dev.value : await r.text());
 }
+// ---- received files: a list to open from, and a notification when something new arrives
+const ago = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : new Date(t * 1000).toLocaleDateString(); };
+const size = n => n < 1e3 ? n + ' B' : n < 1e6 ? (n / 1e3).toFixed(0) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(2) + ' GB';
+const open = name => fetch('/api/open', { method: 'POST', headers: auth, body: name }).then(async r => { if (!r.ok) say(await r.text(), true); });
+$('openfolder').onclick = () => open('');
+let seen = null;   // names (with times) already shown: the first poll only fills it, so old files do not notify
+async function poll() {
+  let data;
+  try { const r = await fetch('/api/received', { headers: auth }); if (!r.ok) return; data = await r.json(); } catch { return; }
+  const key = f => f.name + '|' + f.modified;
+  if (seen) {
+    const fresh = data.files.filter(f => !seen.has(key(f)));
+    if (fresh.length) {
+      const text = fresh.length === 1 ? fresh[0].name : fresh.length + ' files';
+      const li = say('Received ' + text); li.className = 'ok';
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification('QuicDrop: received', { body: text + '
+Click to open' });
+        n.onclick = () => { window.focus(); open(fresh.length === 1 ? fresh[0].name : ''); n.close(); };
+      }
+    }
+  }
+  seen = new Set(data.files.map(key));
+  $('rpath').textContent = data.folder;
+  const list = $('rlist'); list.replaceChildren();
+  if (!data.files.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'Nothing received yet.'; list.append(p); }
+  for (const f of data.files) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'file';
+    const n = document.createElement('span'); n.className = 'fname'; n.textContent = (f.dir ? '📁 ' : '') + f.name;
+    const w = document.createElement('span'); w.className = 'when'; w.textContent = (f.dir ? '' : size(f.size) + ' · ') + ago(f.modified);
+    b.append(n, w); b.onclick = () => open(f.name); list.append(b);
+  }
+}
+poll(); setInterval(poll, 3000);
+// Browsers only allow asking for notifications after a click.
+if ('Notification' in window && Notification.permission === 'default') document.addEventListener('click', () => Notification.requestPermission(), { once: true });
 $('sendtxt').onclick = () => $('txt').value && clip($('txt').value, 'text');
 $('sendclip').onclick = async () => {
   const r = await fetch('/api/clipboard', { headers: auth });

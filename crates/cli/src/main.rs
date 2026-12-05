@@ -140,6 +140,9 @@ enum Cmd {
     },
     /// Open a small window for sending by drag and drop (and for sending text)
     Ui {
+        /// Where received files are (default: ~/quicdrop/received, the same as `qd recv`)
+        #[arg(long)]
+        out: Option<PathBuf>,
         #[arg(long, default_value_t = 4459)]
         port: u16,
         /// Only print the address; do not open a window
@@ -242,7 +245,7 @@ async fn main() -> Result<()> {
             }
             result?
         }
-        Cmd::Ui { port, no_open } => ui::run(dir.clone(), id.clone(), port, !no_open).await?,
+        Cmd::Ui { out, port, no_open } => ui::run(dir.clone(), id.clone(), out.or_else(default_out).context("no home directory; pass --out")?, port, !no_open).await?,
         Cmd::Relay(cmd) => relay_cmd(cmd, &dir).await?,
         Cmd::Sendto { action } => match action {
             SendtoAction::Install => println!("Send to entries for {} device(s)", sendto::install(&dir, &id)?),
@@ -250,6 +253,11 @@ async fn main() -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// Where `qd recv` puts what it receives unless told otherwise.
+fn default_out() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join("quicdrop/received"))
 }
 
 /// "a, b, c" for everyone currently paired.
@@ -394,7 +402,7 @@ async fn recv(dir: &Path, id: &Identity, addr: &str, out: Option<PathBuf>, http:
     }
     let out = match out {
         Some(out) => out,
-        None => dirs::home_dir().context("no home directory; pass --out")?.join("quicdrop/received"),
+        None => default_out().context("no home directory; pass --out")?,
     };
     let web = async {
         let mut pages = tokio::task::JoinSet::new();

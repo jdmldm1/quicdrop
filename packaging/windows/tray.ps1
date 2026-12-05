@@ -78,10 +78,29 @@ $menu.add_Opening({ Build-Menu })
 Build-Menu
 $tray.add_DoubleClick({ Start-Qd @('ui') 'window' })
 
+# Tell the person when something arrives: a balloon, and clicking it opens the file (or the folder, for several).
+$known = @{}      # name|modified of everything already in the received folder (so only new arrivals notify)
+$script:lastArrival = $null
+function Get-Arrivals {
+    if (-not (Test-Path $Received)) { return @() }
+    Get-ChildItem $Received -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '.*' -and $_.Name -notlike '*.part' }
+}
+foreach ($f in Get-Arrivals) { $known["$($f.Name)|$($f.LastWriteTimeUtc.Ticks)"] = $true }
+$tray.add_BalloonTipClicked({
+    if ($script:lastArrival -and (Test-Path $script:lastArrival)) { Start-Process explorer.exe $script:lastArrival }
+})
+
 # Tell the person how each send went.
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 1000
 $timer.add_Tick({
+    $fresh = @(Get-Arrivals | Where-Object { -not $known["$($_.Name)|$($_.LastWriteTimeUtc.Ticks)"] })
+    if ($fresh.Count) {
+        foreach ($f in $fresh) { $known["$($f.Name)|$($f.LastWriteTimeUtc.Ticks)"] = $true }
+        if ($fresh.Count -eq 1) { $script:lastArrival = $fresh[0].FullName; $what = $fresh[0].Name }
+        else { $script:lastArrival = $Received; $what = "$($fresh.Count) files" }
+        $tray.ShowBalloonTip(5000, 'QuicDrop: received', "$what (click to open)", 'Info')
+    }
     foreach ($job in @($running)) {
         if ($job.Proc.HasExited -and $job.What -ne 'window') {
             if ($job.Proc.ExitCode -eq 0) { $tray.ShowBalloonTip(3000, 'QuicDrop', "Sent $($job.What)", 'Info') }

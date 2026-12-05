@@ -67,11 +67,24 @@ class UploadServer(private val context: Context, private val port: Int = PORT) {
                 } catch (e: Exception) {
                     temp.delete(); return reply("400 Bad Request", "upload interrupted")
                 }
-                if (publishToDownloads(context, temp, name)) { Status.add("received $name over the upload page"); reply("201 Created", "saved $name") }
-                else reply("500 Internal Server Error", "could not save")
+                val saved = publishToDownloadsUri(context, temp, name)
+                if (saved != null) {
+                    Status.add("received $name over the upload page")
+                    announce(saved, name)
+                    reply("201 Created", "saved $name")
+                } else reply("500 Internal Server Error", "could not save")
             }
             else -> reply("404 Not Found", "not found")
         }
+    }
+
+    /** A notification for a file that came in through the upload page; tapping it opens the file. */
+    private fun announce(uri: android.net.Uri, name: String) {
+        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
+        val view = android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, type)
+            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val tap = android.app.PendingIntent.getActivity(context, uri.hashCode(), view, android.app.PendingIntent.FLAG_IMMUTABLE)
+        ReceiverService.announce(context, "Received $name", "from the upload page — tap to open", tap)
     }
 
     private fun readLine(input: InputStream): String? {

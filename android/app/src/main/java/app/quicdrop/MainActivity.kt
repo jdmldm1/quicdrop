@@ -107,11 +107,12 @@ class MainActivity : Activity() {
                 if (ReceiverService.running) ReceiverService.stop(this@MainActivity) else ReceiverService.start(this@MainActivity)
             }
             addView(receiverButton)
+            addView(ui.button("Open received files") { ReceiverService.openReceivedFolder(this@MainActivity) })
             addView(ui.gap(10))
             addView(ui.note("Saves to Downloads/QuicDrop. Devices on the same network find each other by themselves; Tailscale is optional. There is also a Quick Settings tile (add it from the tile editor)."))
             addView(check("Start receiving when this device turns on", Prefs.BOOT))
             addView(check("Browser upload page (anyone with the link can send files here)", Prefs.WEB) { restartIfRunning() })
-            addView(ui.button("Show the upload page link") { showUploadLink() })
+            addView(ui.row(ui.button("Share upload link", Kind.PRIMARY) { shareUploadLink() }, ui.button("Show link & QR") { showUploadLink() }))
         }
 
         section("Send") {
@@ -240,7 +241,19 @@ class MainActivity : Activity() {
             addView(ui.mono(link))
             addView(ui.note("Open this in any browser on the same network while the receiver is running. The secret in the link lets people send files here: share it carefully."))
         }
-        AlertDialog.Builder(this).setTitle("Upload page").setView(view).setPositiveButton("Close", null).show()
+        AlertDialog.Builder(this).setTitle("Upload page").setView(view)
+            .setPositiveButton("Share") { _, _ -> shareUploadLink() }
+            .setNegativeButton("Close", null).show()
+    }
+
+    /** Hand the upload page link to the share sheet (messages, mail, nearby devices...). */
+    private fun shareUploadLink() {
+        if (!Prefs.bool(this, Prefs.WEB)) { toast("Turn on the browser upload page first"); return }
+        val link = UploadServer.link(this)
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "QuicDrop upload page")
+            .putExtra(Intent.EXTRA_TEXT, link)
+        startActivity(Intent.createChooser(send, "Share the upload page link"))
     }
 
     private fun qr(text: String): Bitmap {

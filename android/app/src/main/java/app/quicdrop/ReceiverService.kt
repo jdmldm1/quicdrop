@@ -113,15 +113,38 @@ class ReceiverService : Service() {
         return android.app.PendingIntent.getActivity(this, uri.hashCode(), view, android.app.PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun notify(title: String, text: String, tap: android.app.PendingIntent?) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("arrived", "Received", NotificationManager.IMPORTANCE_DEFAULT))
-        val note = Notification.Builder(this, "arrived").setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setAutoCancel(true)
-        if (tap != null) note.setContentIntent(tap)
-        manager.notify((System.nanoTime() and 0x7fffffff).toInt(), note.build())
-    }
+    private fun notify(title: String, text: String, tap: android.app.PendingIntent?) = announce(this, title, text, tap)
 
     companion object {
+        /** "Received ..." notification: tap opens the file, the Folder action opens Downloads/QuicDrop. */
+        fun announce(context: Context, title: String, text: String, tap: android.app.PendingIntent?, folder: Boolean = tap != null) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel("arrived", "Received", NotificationManager.IMPORTANCE_DEFAULT))
+            val note = Notification.Builder(context, "arrived").setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setAutoCancel(true)
+            if (tap != null) note.setContentIntent(tap)
+            if (folder) {
+                val open = android.app.PendingIntent.getActivity(context, 7, receivedFolderIntent(), android.app.PendingIntent.FLAG_IMMUTABLE)
+                note.addAction(Notification.Action.Builder(null, "Open folder", open).build())
+            }
+            manager.notify((System.nanoTime() and 0x7fffffff).toInt(), note.build())
+        }
+
+        /** The file manager, at Downloads/QuicDrop where received files are kept. */
+        fun receivedFolderIntent(): Intent =
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FQuicDrop"), "vnd.android.document/directory")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        fun openReceivedFolder(context: Context) {
+            try {
+                context.startActivity(receivedFolderIntent())
+            } catch (e: Exception) {
+                // No file manager that takes a folder: the system Downloads screen is one tap from it.
+                try { context.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                catch (_: Exception) { android.widget.Toast.makeText(context, "Open Downloads/QuicDrop in your Files app", android.widget.Toast.LENGTH_LONG).show() }
+            }
+        }
+
         const val PORT = 4455
         const val STOP = "stop"
         @Volatile var running = false
