@@ -155,7 +155,14 @@ class MainActivity : Activity() {
             page.setPadding(0, 0, 0, ui.dp(12) + insets.systemWindowInsetBottom)
             insets
         }
+        // Nothing may take focus on its own: a focused text box makes the ScrollView scroll to it whenever the layout
+        // changes (the page used to jump away from where you were), and nothing else should be typed into by surprise.
+        page.isFocusable = true
+        page.isFocusableInTouchMode = true
+        page.descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
         setContentView(scroll)
+        page.requestFocus()
+        scroll.requestApplyInsets()   // so the header clears the status bar from the first frame
         showDevices()
         // A pairing link can also arrive by tapping a quicdrop:// link.
         intent?.data?.let { if (it.scheme == "quicdrop") joinWith(it.toString()) }
