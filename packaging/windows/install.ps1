@@ -21,6 +21,8 @@ param(
     # Share the clipboard with your other devices: received text is put on this PC's clipboard (a task that runs in your
     # desktop session). -ClipboardTo 'phone,bethel' also sends everything you copy to those devices (off by default).
     [switch]$Clipboard,
+    # A tray icon (started at logon) with Send files / Send clipboard / Open send window. On by default; -NoTray removes it.
+    [switch]$NoTray,
     [string]$ClipboardTo = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -121,6 +123,23 @@ if ($Clipboard) {
 } elseif (Get-ScheduledTask -TaskName $clipTask -ErrorAction SilentlyContinue) {
     Stop-ScheduledTask -TaskName $clipTask -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName $clipTask -Confirm:$false
+}
+# Tray icon: a task in your desktop session, running tray.ps1 straight from this repo copy.
+$trayTask = 'quicdrop-tray'
+$trayScript = Join-Path $binDir 'tray.ps1'
+if (-not $NoTray) {
+    Copy-Item (Join-Path $PSScriptRoot 'tray.ps1') $trayScript -Force
+    $trayAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$trayScript`" -Exe `"$exe`" -Config `"$cfg`" -Received `"$Out`""
+    $trayTrigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $trayPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    $traySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $trayTask -Action $trayAction -Trigger $trayTrigger -Principal $trayPrincipal -Settings $traySettings -Force | Out-Null
+    Stop-ScheduledTask -TaskName $trayTask -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskName $trayTask
+    Write-Host "Tray icon  : on (right-click the QuicDrop icon near the clock)"
+} elseif (Get-ScheduledTask -TaskName $trayTask -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $trayTask -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $trayTask -Confirm:$false
 }
 Start-Sleep -Seconds 2
 Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"

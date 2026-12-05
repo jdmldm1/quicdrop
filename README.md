@@ -71,6 +71,7 @@ checked against the paired device's certificate.
   `qd clipd` runs in your desktop session and applies what arrives; `qd clipd --to phone,laptop` also sends every copy you
   make to those devices (off by default, as clipboards hold passwords). Windows: `install.ps1 -Clipboard [-ClipboardTo phone,bethel]`.
   On Android, Share → QuicDrop of plain text sends it to the other device's clipboard.
+- **Tray icon (Windows).** `install.ps1` starts a small icon near the clock (`-NoTray` skips it): right-click → Send files to / Send clipboard to a device, open the send window, or the received folder.
 - **A window.** `qd ui` opens a small window (Edge/Chrome app mode, else your browser) to send by dragging files in, and to send text.
   It listens on this computer only and needs the secret in the address it opened.
 - **Download links.** `qd share file.zip` prints a link and QR code anyone on your network can open to download that one file
