@@ -11,8 +11,10 @@ android {
         applicationId = "app.quicdrop"
         minSdk = 29 // received files go to Downloads through MediaStore
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // The deploy workflow numbers each build (QD_VERSION_CODE, always growing); a local build is 1.
+        val build = System.getenv("QD_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "0.1.$build"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildTypes {

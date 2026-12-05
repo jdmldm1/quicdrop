@@ -111,7 +111,7 @@ fn server_tls(id: &Identity, verifier: Arc<Pinned>, alpns: &[&[u8]]) -> Result<q
 
 /// Server config accepting only peers in `trust`, speaking every protocol in [`ALPNS`].
 pub fn server_config(id: &Identity, trust: Trust) -> Result<quinn::ServerConfig> {
-    let alpns: Vec<&[u8]> = ALPNS.iter().copied().chain([ALPN_MESH, crate::ALPN_CLIP]).collect();
+    let alpns: Vec<&[u8]> = ALPNS.iter().copied().chain([ALPN_MESH, crate::ALPN_CLIP, crate::ALPN_APP]).collect();
     server_tls(id, Pinned::new(Some(trust)), &alpns)
 }
 
@@ -156,6 +156,12 @@ pub fn is_mesh(conn: &quinn::Connection) -> bool {
 pub fn is_clip(conn: &quinn::Connection) -> bool {
     let proto = conn.handshake_data().and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok()).and_then(|d| d.protocol.clone());
     proto.as_deref() == Some(crate::ALPN_CLIP)
+}
+
+/// True if the handshake settled on the app-update protocol.
+pub fn is_app(conn: &quinn::Connection) -> bool {
+    let proto = conn.handshake_data().and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok()).and_then(|d| d.protocol.clone());
+    proto.as_deref() == Some(crate::ALPN_APP)
 }
 
 /// Which protocol the handshake settled on: 2 or 1.

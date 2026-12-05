@@ -127,6 +127,12 @@ class MainActivity : Activity() {
             })
         }
 
+        section("App update") {
+            updateNote = ui.note("Version ${Updater.currentVersion(this@MainActivity)}. Any computer you have paired with can hand this app its newest version.")
+            addView(updateNote)
+            addView(ui.button("Check for an update") { checkForUpdate(manual = true) })
+        }
+
         section("Other networks") {
             relayNote = ui.note("")
             addView(relayNote)
@@ -170,9 +176,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        checkForUpdate(manual = false)
         nameText.text = ownName(this)
         showRelay()
         showDevices()
+        Shortcuts.publish(this)
         wasRunning = null
         handler.post(refresh)
     }
@@ -440,6 +448,36 @@ class MainActivity : Activity() {
     private fun copy(text: String) {
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("QuicDrop", text))
         toast("Copied")
+    }
+
+    private lateinit var updateNote: TextView
+    private var checking = false
+
+    /** Ask the paired devices for a newer app. Quietly, at most every few hours, unless the button was pressed. */
+    private fun checkForUpdate(manual: Boolean) {
+        val now = System.currentTimeMillis()
+        if (checking || (!manual && now - Prefs.long(this, "update_checked") < 6 * 3600_000L)) return
+        if (!manual && devices(this).isEmpty()) return
+        checking = true
+        if (manual) updateNote.text = "Checking…"
+        thread {
+            val (found, message) = Updater.check(this) { m -> if (manual) runOnUiThread { updateNote.text = m } }
+            Prefs.setLong(this, "update_checked", System.currentTimeMillis())
+            runOnUiThread {
+                checking = false
+                if (found == null) {
+                    updateNote.text = "Version ${Updater.currentVersion(this)}. $message"
+                    return@runOnUiThread
+                }
+                updateNote.text = "Version ${found.version} is ready (from ${found.from})."
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Update QuicDrop?")
+                    .setMessage("Version ${found.version} came from ${found.from}. You are on ${Updater.currentVersion(this)}. Receiving stops for a moment while it installs.")
+                    .setPositiveButton("Install") { _, _ -> updateNote.text = Updater.install(this, found.file) }
+                    .setNegativeButton("Later", null)
+                    .show()
+            }
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

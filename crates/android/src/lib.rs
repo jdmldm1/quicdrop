@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use jni::{objects::{JClass, JString}, sys::{jint, jstring}, JNIEnv};
-use quicdrop_core::{clip, mesh, net, pair, peers, relay, transfer, Identity, Peers};
+use quicdrop_core::{app, clip, mesh, net, pair, peers, relay, transfer, Identity, Peers};
 use std::{collections::VecDeque, path::{Path, PathBuf}, sync::{Mutex, OnceLock}};
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -259,6 +259,24 @@ pub extern "system" fn Java_app_quicdrop_Native_sendClip(mut env: JNIEnv, _: JCl
         clip::push(&id, peer, &text).await
     });
     outcome(&mut env, result)
+}
+
+/// Ask a paired device for an app newer than `have`, saving it to `out` (blocking). Returns `updated <version>`,
+/// `none` (nothing newer there) or `error: <message>`.
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_fetchApp(mut env: JNIEnv, _: JClass, dir: JString, peer: JString, have: jni::sys::jlong, out: JString) -> jstring {
+    let (dir, peer, out) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &peer), PathBuf::from(text_of(&mut env, &out)));
+    let result = runtime().block_on(async {
+        let (id, peers) = load(&dir)?;
+        let peer = peers.get(&peer).with_context(|| format!("unknown device {peer}"))?;
+        app::fetch(&id, peer, have.max(0) as u64, &out).await
+    });
+    let text = match result {
+        Ok(Some(version)) => format!("updated {version}"),
+        Ok(None) => "none".to_string(),
+        Err(e) => format!("error: {e:#}"),
+    };
+    reply(&mut env, &text)
 }
 
 /// Use a relay (`server` is host:port) or stop using one (empty `server`).

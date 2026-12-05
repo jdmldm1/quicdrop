@@ -5,6 +5,7 @@
 //! of every connection must present a pinned certificate (mutual TLS).
 
 pub mod identity;
+pub mod app;
 pub mod clip;
 pub mod discover;
 pub mod mesh;
@@ -33,6 +34,8 @@ pub const ALPN_PAIR: &[u8] = b"quicdrop-pair/1";
 pub const ALPN_MESH: &[u8] = b"quicdrop-mesh/1";
 /// A short piece of text (the clipboard) pushed to a paired device (see [`clip`]).
 pub const ALPN_CLIP: &[u8] = b"quicdrop-clip/1";
+/// The Android app, offered to paired devices so they can update themselves (see [`app`]).
+pub const ALPN_APP: &[u8] = b"quicdrop-app/1";
 /// Default UDP port for transfers.
 pub const DEFAULT_PORT: u16 = 4455;
 /// Default TCP port of the browser upload page.

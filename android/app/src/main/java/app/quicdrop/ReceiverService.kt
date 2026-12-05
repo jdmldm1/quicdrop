@@ -20,10 +20,12 @@ class ReceiverService : Service() {
     private val pump = object : Runnable {
         override fun run() {
             Native.drainLog().lines().filter { it.isNotBlank() }.forEach(::onLog)
+            if (++ticks % 30 == 0) Shortcuts.publish(this@ReceiverService)   // devices that arrived by sync
             handler.postDelayed(this, 1000)
         }
     }
 
+    private var ticks = 0
     private var web: UploadServer? = null
     private var watcher: Watcher? = null
     private var multicast: android.net.wifi.WifiManager.MulticastLock? = null

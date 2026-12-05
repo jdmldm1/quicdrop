@@ -124,25 +124,63 @@ pub async fn connect(id: &Identity, peer_fingerprint: &str, addr: SocketAddr) ->
     connect_alpn(id, peer_fingerprint, addr, crate::ALPNS).await
 }
 
-/// Connect to a paired device, trying each of its saved addresses in turn (or just `addr`, if given).
+/// Connect to a paired device, trying each of its addresses (or just `addr`, if given).
 pub async fn connect_peer(id: &Identity, peer: &crate::Peer, addr: Option<&str>) -> Result<Connection> {
     connect_peer_alpn(id, peer, addr, crate::ALPNS).await
 }
 
+/// How long to wait for one address before also trying the next one.
+const STAGGER: Duration = Duration::from_millis(400);
+
 /// [`connect_peer`], offering only the given protocols.
+///
+/// A device that moves between networks (home wifi, a phone's hotspot, a tailnet) leaves old addresses
+/// behind, and each of those takes a whole timeout to give up on. So the addresses are not tried one after
+/// the other: the best one starts at once, the next a moment later, and so on, and whichever connects first
+/// wins (the others are dropped). A good address is never slowed down; a dead one costs nothing.
 pub async fn connect_peer_alpn(id: &Identity, peer: &crate::Peer, addr: Option<&str>, alpns: &[&[u8]]) -> Result<Connection> {
     let addrs: Vec<String> = match addr {
         Some(a) => vec![a.to_string()],
         None => peer.addresses_live(),
     };
     ensure!(!addrs.is_empty(), "no address known for this device; pass one explicitly");
+    race_connect(addrs, STAGGER, |a| {
+        let (id, fingerprint) = (id.clone(), peer.fingerprint.clone());
+        let alpns: Vec<Vec<u8>> = alpns.iter().map(|p| p.to_vec()).collect();
+        async move {
+            let alpns: Vec<&[u8]> = alpns.iter().map(Vec::as_slice).collect();
+            connect_alpn(&id, &fingerprint, net::resolve(&a, crate::DEFAULT_PORT).await?, &alpns).await
+        }
+    })
+    .await
+}
+
+/// Start `attempt` for each address, `stagger` apart, and return the first success; if all fail (each is
+/// given 8 seconds), the last error.
+async fn race_connect<T, F, Fut>(addrs: Vec<String>, stagger: Duration, attempt: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, a) in addrs.into_iter().enumerate() {
+        let run = attempt(a.clone());
+        tasks.spawn(async move {
+            tokio::time::sleep(stagger * i as u32).await;
+            match tokio::time::timeout(Duration::from_secs(8), run).await {
+                Ok(Ok(v)) => Ok(v),
+                Ok(Err(e)) => Err(e.context(a)),
+                Err(_) => Err(anyhow::anyhow!("{a}: timed out")),
+            }
+        });
+    }
     let mut last = anyhow::anyhow!("no address");
-    for a in addrs {
-        let attempt = async { connect_alpn(id, &peer.fingerprint, net::resolve(&a, crate::DEFAULT_PORT).await?, alpns).await };
-        match tokio::time::timeout(Duration::from_secs(8), attempt).await {
-            Ok(Ok(conn)) => return Ok(conn),
-            Ok(Err(e)) => last = e.context(a),
-            Err(_) => last = anyhow::anyhow!("{a}: timed out"),
+    while let Some(done) = tasks.join_next().await {
+        match done {
+            Ok(Ok(v)) => return Ok(v), // dropping `tasks` stops the attempts still running
+            Ok(Err(e)) => last = e,
+            Err(e) => last = anyhow::anyhow!("connect attempt failed: {e}"),
         }
     }
     Err(last)
@@ -366,6 +404,17 @@ async fn handle_connection(incoming: quinn::Incoming, trust: Trust, out_dir: Pat
         }
         return;
     }
+    if tls::is_app(&conn) {
+        // Only a server running with a config folder (not a bare `serve`) has an app to offer.
+        if let Some(ctx) = &mesh {
+            match crate::app::serve_conn(conn, &ctx.dir).await {
+                Ok(0) => {}
+                Ok(version) => log(format!("sent app version {version} to {who}")),
+                Err(e) => log(format!("app update for {who} failed: {e:#}")),
+            }
+        }
+        return;
+    }
     let v2 = tls::protocol_version(&conn) >= 2;
     log(format!("{who} connected (protocol v{})", if v2 { 2 } else { 1 }));
     while let Ok((tx, rx)) = conn.accept_bi().await {
@@ -463,6 +512,28 @@ async fn receive_file(out_dir: &Path, v2: bool, mut tx: SendStream, mut rx: Recv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_first_address_to_answer_wins_and_a_dead_one_costs_nothing() {
+        let started = std::time::Instant::now();
+        let got = race_connect(vec!["dead".into(), "alive".into()], Duration::from_millis(50), |a| async move {
+            if a == "dead" {
+                tokio::time::sleep(Duration::from_secs(60)).await; // never answers within the test
+                Ok(a)
+            } else {
+                Ok(a)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(got, "alive");
+        assert!(started.elapsed() < Duration::from_secs(2), "waited for the dead address");
+
+        let err = race_connect::<String, _, _>(vec!["a".into(), "b".into()], Duration::from_millis(1), |a| async move { Err(anyhow::anyhow!("no route to {a}")) })
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("no route"), "{err:#}");
+    }
     use std::sync::{atomic::{AtomicU64, Ordering}, Mutex};
 
     fn data(n: usize) -> Vec<u8> {

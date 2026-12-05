@@ -22,6 +22,7 @@ class SendActivity : Activity() {
     private lateinit var bar: ProgressBar
     private val handler = Handler(Looper.getMainLooper())
     private var sending = false
+    private var directToTarget = false   // chosen by name in the share sheet: close when the send is done
     private val ticker = object : Runnable {
         override fun run() {
             if (!sending) return
@@ -56,6 +57,7 @@ class SendActivity : Activity() {
             indeterminateTintList = android.content.res.ColorStateList.valueOf(ui.accent)
         }
 
+        Shortcuts.publish(this)
         val all = devices(this)
         val preferred = Prefs.str(this, Prefs.DEFAULT)
         val devices = all.sortedByDescending { it.name == preferred }
@@ -74,9 +76,11 @@ class SendActivity : Activity() {
         list.addView(bar)
         list.addView(status)
         setContentView(list)
-        // "Share goes straight to the default device": no extra tap.
-        val target = devices.firstOrNull { it.name == preferred }
-        if (Prefs.bool(this, Prefs.QUICK) && target != null && (uris.isNotEmpty() || tree != null || text != null)) go(target)
+        // Picked by name in the share sheet ("Direct Share"), or "Share goes straight to the default device":
+        // either way there is nothing left to tap.
+        val chosen = Shortcuts.deviceOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))?.let { name -> devices.firstOrNull { it.name == name } }
+        val target = chosen ?: devices.firstOrNull { it.name == preferred }.takeIf { Prefs.bool(this, Prefs.QUICK) }
+        if (target != null && (uris.isNotEmpty() || tree != null || text != null)) { directToTarget = chosen != null; go(target) }
     }
 
     private fun sharedUris(intent: Intent): List<Uri> = when (intent.action) {
@@ -100,7 +104,7 @@ class SendActivity : Activity() {
                 sending = false
                 bar.visibility = android.view.View.GONE
                 status.text = error.ifEmpty { "Sent to ${device.name}" }
-                if (error.isEmpty() && Prefs.bool(this, Prefs.QUICK)) finish()
+                if (error.isEmpty() && (directToTarget || Prefs.bool(this, Prefs.QUICK))) finish()
             }
         }
     }

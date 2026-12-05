@@ -32,6 +32,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  # Every build gets a bigger number than the one before, so installed apps can tell when theirs is old
+  # (the run number of this workflow only ever grows). It is published next to the app, see below.
+  QD_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
   apk:
@@ -108,6 +111,7 @@ jobs:
           [ -n "$apk" ] || { echo "no app was built; leaving the published one alone"; exit 0; }
           cfg="$(./target/release/qd status | sed -n 's/^config *//p')"
           mkdir -p "$cfg/apk" && cp "$apk" "$cfg/apk/quicdrop.apk.tmp" && mv -f "$cfg/apk/quicdrop.apk.tmp" "$cfg/apk/quicdrop.apk"
+          echo "$QD_VERSION_CODE" > "$cfg/apk/quicdrop.apk.version"   # paired devices update themselves from this (qd serves it)
           echo "published $apk -> $cfg/apk/quicdrop.apk"
 
       # --------------------------------------------------------------------- Windows
@@ -139,4 +143,5 @@ jobs:
           New-Item -ItemType Directory -Force (Join-Path $cfg 'apk') | Out-Null
           Copy-Item $apk.FullName (Join-Path $cfg 'apk\quicdrop.apk.tmp') -Force
           Move-Item (Join-Path $cfg 'apk\quicdrop.apk.tmp') (Join-Path $cfg 'apk\quicdrop.apk') -Force
+          Set-Content -Path (Join-Path $cfg 'apk\quicdrop.apk.version') -Value $env:QD_VERSION_CODE -Encoding ascii   # paired devices update themselves from this
           Write-Host "published $($apk.FullName) -> $cfg\apk\quicdrop.apk"

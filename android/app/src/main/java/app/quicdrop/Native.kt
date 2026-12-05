@@ -28,6 +28,8 @@ object Native {
     external fun setRelay(dir: String, server: String, secret: String): String
     external fun relayInfo(dir: String): String
     external fun progress(): String
+    /** `updated <version>`, `none`, or `error: ...` after asking a paired device for a newer app, saved to `out`. */
+    external fun fetchApp(dir: String, peer: String, have: Long, out: String): String
 }
 
 class Device(val name: String, val addr: String, val fingerprint: String, val fromFile: Boolean)

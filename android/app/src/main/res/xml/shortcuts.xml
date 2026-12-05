@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Makes each paired device appear by name in the system share sheet ("Direct Share"). The device
+     shortcuts themselves are published at run time by Shortcuts.kt. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="app.quicdrop.SendActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="app.quicdrop.category.DEVICE" />
+    </share-target>
+</shortcuts>
