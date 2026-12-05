@@ -2,107 +2,138 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b1220">
+<meta name="theme-color" content="#2740fc">
 <title>QuicDrop · {{HOST}}</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232740fc'/%3E%3Cstop offset='1' stop-color='%2305f8fe'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='11' fill='url(%23g)'/%3E%3Ccircle cx='21' cy='21' r='10.5' fill='none' stroke='%23fff' stroke-width='4.4'/%3E%3Cpath d='M24 24l12 12M38 27v11H27' fill='none' stroke='%23fff' stroke-width='4.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
   :root {
     color-scheme: light dark;
-    --bg: #eef1f8; --card: #ffffff; --text: #0f172a; --muted: #64748b; --line: #e2e8f0;
-    --accent: #4f46e5; --accent2: #06b6d4; --ok: #16a34a; --err: #dc2626;
-    --glow: #4f46e522; --shadow: 0 1px 2px #0f172a12, 0 10px 30px #0f172a0f;
-    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --brand: #2740fc; --brand2: #05d8fd;
+    --bg: #f3f6fd; --card: #ffffff; --text: #0c1431; --muted: #5b6785; --line: #e1e7f5;
+    --accent: #2740fc; --accent-soft: #2740fc14; --ok: #12a150; --err: #d92d3a;
+    --shadow: 0 1px 2px #0c143114, 0 12px 32px -8px #2740fc26;
+    --grad: linear-gradient(135deg, #2740fc 0%, #0198fe 55%, #05d8fd 100%);
+    font: 16px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0b1220; --card: #131c2e; --text: #e8edf7; --muted: #8b99b3; --line: #243049;
-      --accent: #818cf8; --accent2: #22d3ee; --ok: #4ade80; --err: #f87171;
-      --glow: #818cf833; --shadow: 0 1px 2px #0008, 0 10px 30px #0006;
+      --bg: #070b1c; --card: #0f1630; --text: #e9eeff; --muted: #94a0c4; --line: #1f2a4d;
+      --accent: #7c93ff; --accent-soft: #7c93ff1f; --ok: #3ddc84; --err: #ff6b76;
+      --shadow: 0 1px 2px #0008, 0 12px 32px -8px #000a;
     }
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; min-height: 100vh; color: var(--text);
-    background: radial-gradient(60rem 30rem at 50% -10rem, var(--glow), transparent), var(--bg);
-    padding: max(1.5rem, env(safe-area-inset-top)) 1rem max(2rem, env(safe-area-inset-bottom));
+    margin: 0; min-height: 100vh; color: var(--text); background: var(--bg);
+    padding: 0 1rem max(2rem, env(safe-area-inset-bottom));
   }
-  main { max-width: 38rem; margin: 0 auto; }
+  body::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 17rem; z-index: -1;
+    background: var(--grad); opacity: .95;
+    border-radius: 0 0 28px 28px;
+  }
+  @media (prefers-color-scheme: dark) { body::before { opacity: .55; } }
+  main { max-width: 40rem; margin: 0 auto; padding-top: max(1.4rem, env(safe-area-inset-top)); }
 
-  header { display: flex; align-items: center; gap: .8rem; margin-bottom: 1.5rem; }
-  .mark { display: block; width: 2.6rem; height: 2.6rem; flex: none; overflow: visible; }
-  h1 { margin: 0; font-size: 1.6rem; letter-spacing: -.02em; line-height: 1.1; }
-  h1 b { background: linear-gradient(90deg, var(--accent), var(--accent2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-  header p { margin: .1rem 0 0; color: var(--muted); font-size: .92rem; }
-  header p strong { color: var(--text); font-weight: 600; }
+  header { display: flex; align-items: center; gap: .9rem; margin-bottom: 1.4rem; color: #fff; }
+  .mark { display: block; width: 3rem; height: 3rem; flex: none; border-radius: 14px; box-shadow: 0 6px 18px #0c143140, 0 0 0 2px #ffffff55; }
+  h1 { margin: 0; font-size: 1.55rem; font-weight: 750; letter-spacing: -.02em; line-height: 1.1; }
+  header p { margin: .15rem 0 0; font-size: .92rem; opacity: .92; }
+  header p strong { font-weight: 650; }
+  #status {
+    margin-left: auto; display: inline-flex; align-items: center; gap: .45rem; flex: none;
+    padding: .3rem .75rem; border-radius: 999px; font-size: .78rem; font-weight: 600;
+    background: #ffffff26; border: 1px solid #ffffff40; backdrop-filter: blur(6px);
+  }
+  #status i { width: .5rem; height: .5rem; border-radius: 50%; background: #cbd5e1; }
+  #status.ok i { background: #4ade80; box-shadow: 0 0 0 3px #4ade8044; }
+  #status.bad i { background: #fca5a5; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); }
 
   #zone {
     display: block; width: 100%; font: inherit; color: inherit; text-align: center; cursor: pointer;
-    background: var(--card); border: 2px dashed var(--line); border-radius: 20px; box-shadow: var(--shadow);
-    padding: 2.6rem 1rem; transition: transform .15s, border-color .15s, background .15s;
+    padding: 2.4rem 1.2rem 2.2rem; border: 2px dashed color-mix(in srgb, var(--accent) 35%, var(--line));
+    transition: transform .15s, border-color .15s, background .15s;
   }
-  #zone:hover, #zone:focus-visible { border-color: var(--accent); outline: none; }
-  #zone.over { border-color: var(--accent2); background: color-mix(in srgb, var(--accent2) 10%, var(--card)); transform: scale(1.015); }
-  #zone svg { width: 3rem; height: 3rem; color: var(--accent); margin-bottom: .6rem; transition: transform .2s; }
-  #zone.over svg { transform: translateY(6px); }
-  #zone .big { display: block; font-size: 1.15rem; font-weight: 650; }
-  #zone .small { display: block; margin-top: .25rem; color: var(--muted); font-size: .9rem; }
+  #zone:hover, #zone:focus-visible { border-color: var(--accent); background: var(--accent-soft); outline: none; }
+  #zone.over { border-color: var(--brand2); background: color-mix(in srgb, var(--brand2) 12%, var(--card)); transform: scale(1.012); }
+  .drop-ic {
+    display: grid; place-items: center; width: 4rem; height: 4rem; margin: 0 auto .9rem; border-radius: 18px;
+    background: var(--grad); color: #fff; box-shadow: 0 8px 20px -6px #2740fc88; transition: transform .2s;
+  }
+  .drop-ic svg { width: 1.9rem; height: 1.9rem; }
+  #zone.over .drop-ic { transform: translateY(5px); }
+  #zone .big { display: block; font-size: 1.2rem; font-weight: 700; letter-spacing: -.01em; }
+  #zone .small { display: block; margin-top: .25rem; color: var(--muted); font-size: .92rem; }
   .btn {
-    display: inline-block; margin-top: 1rem; padding: .6rem 1.2rem; border-radius: 999px; font-weight: 600; color: #fff;
-    background: linear-gradient(90deg, var(--accent), var(--accent2)); box-shadow: 0 4px 14px var(--glow);
+    display: inline-block; margin-top: 1.1rem; padding: .65rem 1.4rem; border-radius: 999px; font-weight: 650; color: #fff;
+    background: var(--grad); box-shadow: 0 6px 16px -4px #2740fc77;
   }
 
-  #bar { display: none; align-items: center; justify-content: space-between; margin: 1.6rem .2rem .6rem; color: var(--muted); font-size: .9rem; }
+  #bar { display: none; align-items: center; justify-content: space-between; margin: 1.5rem .3rem .55rem; color: var(--muted); font-size: .88rem; font-weight: 550; }
   #bar.on { display: flex; }
-  #bar button { font: inherit; color: var(--accent); background: none; border: 0; cursor: pointer; padding: .2rem .4rem; }
+  #bar button { font: inherit; font-weight: 600; color: var(--accent); background: none; border: 0; cursor: pointer; padding: .2rem .4rem; border-radius: 8px; }
+  #bar button:hover { background: var(--accent-soft); }
 
   .file {
-    display: grid; grid-template-columns: 2.6rem 1fr auto; gap: .2rem .8rem; align-items: center;
-    background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow);
-    padding: .8rem; margin-bottom: .6rem; animation: in .25s ease-out;
+    display: grid; grid-template-columns: 2.7rem 1fr auto; gap: .15rem .85rem; align-items: center;
+    padding: .8rem .9rem; margin-bottom: .55rem; border-radius: 16px; animation: in .25s ease-out;
   }
   @keyframes in { from { opacity: 0; transform: translateY(6px); } }
   .badge {
-    grid-row: span 2; width: 2.6rem; height: 2.6rem; border-radius: 10px; display: grid; place-items: center;
-    font-size: .7rem; font-weight: 700; text-transform: uppercase; color: #fff; background: var(--hue, var(--accent));
+    grid-row: span 2; width: 2.7rem; height: 2.7rem; border-radius: 12px; display: grid; place-items: center;
+    font-size: .68rem; font-weight: 750; text-transform: uppercase; letter-spacing: .02em; color: #fff;
+    background: var(--hue, var(--brand));
   }
-  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 620; }
   .meta { grid-column: 2 / 4; color: var(--muted); font-size: .82rem; }
-  .state { font-size: 1.2rem; line-height: 1; min-width: 1.4rem; text-align: right; }
-  .track { grid-column: 1 / 4; height: .4rem; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: .3rem; }
-  .fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .2s; }
+  .state { display: grid; place-items: center; min-width: 1.4rem; height: 1.4rem; }
+  .state svg { width: 1.3rem; height: 1.3rem; }
+  .track { grid-column: 1 / 4; height: .35rem; border-radius: 99px; background: var(--line); overflow: hidden; margin-top: .45rem; }
+  .fill { height: 100%; width: 0; border-radius: inherit; background: var(--grad); transition: width .2s; }
   .file.done .fill { background: var(--ok); } .file.fail .fill { background: var(--err); }
   .file.done .state { color: var(--ok); } .file.fail .state, .file.fail .meta { color: var(--err); }
-  .retry { font: inherit; font-size: .82rem; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0 0 0 .4rem; }
-  .spin { display: inline-block; width: 1rem; height: 1rem; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  .retry { font: inherit; font-size: .82rem; font-weight: 600; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0 0 0 .5rem; }
+  .spin { display: inline-block; width: 1.05rem; height: 1.05rem; border: 2.5px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  .links { display: flex; justify-content: center; flex-wrap: wrap; gap: .4rem 1.6rem; margin-top: 1.6rem; }
-  #share, #apk { font: inherit; font-size: .88rem; color: var(--accent); background: none; border: 0; cursor: pointer; }
+  .links { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem; margin-top: 1.6rem; }
+  #share, #apk {
+    font: inherit; font-size: .86rem; font-weight: 600; color: var(--accent); cursor: pointer;
+    background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: .5rem 1rem;
+  }
+  #share:hover, #apk:hover { border-color: var(--accent); background: var(--accent-soft); }
   #apk[hidden] { display: none; }
-  #qrbox { text-align: center; margin-top: .8rem; color: var(--muted); font-size: .85rem; }
-  #qrbox svg { width: 13rem; height: 13rem; border-radius: 12px; border: 6px solid #fff; box-shadow: var(--shadow); }
+  #qrbox { text-align: center; margin-top: 1rem; color: var(--muted); font-size: .85rem; }
+  #qrbox svg { width: 13rem; height: 13rem; border-radius: 14px; border: 8px solid #fff; box-shadow: var(--shadow); }
   footer { margin-top: 2rem; text-align: center; color: var(--muted); font-size: .8rem; }
+  footer b { color: var(--text); font-weight: 650; }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 
 <main>
   <header>
     <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
-      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs>
-      <rect width="48" height="48" rx="13" fill="url(#g)"/>
-      <circle cx="23" cy="22" r="11" fill="none" stroke="#fff" stroke-width="4"/>
-      <path d="M28 28l8 8" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
-      <path d="M23 17v10m-4-4l4 4 4-4" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2740fc"/><stop offset="1" stop-color="#05f8fe"/></linearGradient></defs>
+      <rect width="48" height="48" rx="11" fill="url(#g)"/>
+      <circle cx="21" cy="21" r="10.5" fill="none" stroke="#fff" stroke-width="4.4"/>
+      <path d="M24 24l12 12M38 27v11H27" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
     <div>
-      <h1><b>Quic</b>Drop</h1>
+      <h1>QuicDrop</h1>
       <p>Send files to <strong>{{HOST}}</strong></p>
     </div>
+    <span id="status"><i></i><span>Checking…</span></span>
   </header>
 
-  <button id="zone" type="button">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 16V4m0 12l-4-4m4 4l4-4"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/>
-    </svg>
+  <button id="zone" class="card" type="button">
+    <span class="drop-ic">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 16V4m0 12l-4-4m4 4l4-4"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/>
+      </svg>
+    </span>
     <span class="big">Drop files here</span>
     <span class="small">or paste an image or file from your clipboard</span>
     <span class="btn">Choose files</span>
@@ -116,7 +147,7 @@
     <button id="apk" type="button" hidden>Download the Android app</button>
   </div>
   <div id="qrbox"></div>
-  <footer>Files are sent straight to {{HOST}} over your private network.</footer>
+  <footer>Files are sent straight to <b>{{HOST}}</b> over your private network.</footer>
 </main>
 
 <script>
@@ -130,8 +161,12 @@
   if (fromLink) { try { localStorage.setItem('qd-token', fromLink); } catch {} history.replaceState(null, '', location.pathname); }
   let token = fromLink || (() => { try { return localStorage.getItem('qd-token'); } catch { return null; } })();
 
+  const ICON = {
+    ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5" stroke-width="2"/><path d="M7.8 12.4l2.7 2.7 5.7-5.9"/></svg>',
+    bad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5" stroke-width="2"/><path d="M9 9l6 6m0-6l-6 6"/></svg>',
+  };
   const size = n => n < 1e3 ? n + ' B' : n < 1e6 ? (n / 1e3).toFixed(0) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(2) + ' GB';
-  const hue = ext => `hsl(${[...ext].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 55% 38%)`;
+  const hue = ext => `hsl(${[...ext].reduce((h, c) => h * 31 + c.charCodeAt(0), 7) % 360} 62% 46%)`;
 
   zone.onclick = () => pick.click();
   pick.onchange = () => { add(pick.files); pick.value = ''; };
@@ -153,6 +188,9 @@
   };
   // The Android app, if this device has one built. It is behind the same secret as uploads.
   const auth = () => token ? { Authorization: 'Bearer ' + token } : {};
+  const pill = (cls, text) => { $('status').className = cls; $('status').lastChild.textContent = text; };
+  fetch('/check', { headers: auth(), cache: 'no-store' }).then(r => r.ok || r.status === 204 ? pill('ok', 'Ready') : pill('bad', r.status === 401 ? 'Link needed' : 'Unavailable'))
+    .catch(() => pill('bad', 'Unreachable'));
   fetch('/app.apk', { method: 'HEAD', headers: auth() }).then(r => {
     if (!r.ok) return;
     const len = +r.headers.get('content-length');
@@ -180,7 +218,7 @@
     for (const file of files) {
       const ext = (file.name.split('.').pop() || '').slice(0, 4);
       const el = list.appendChild(document.createElement('div'));
-      el.className = 'file';
+      el.className = 'file card';
       el.innerHTML = '<div class="badge"></div><div class="name"></div><div class="state"></div><div class="meta"></div><div class="track"><div class="fill"></div></div>';
       el.querySelector('.badge').textContent = file.name.includes('.') ? ext : 'file';
       el.querySelector('.badge').style.setProperty('--hue', hue(ext));
@@ -193,7 +231,7 @@
 
   function label(el, text, state, retry) {
     const meta = el.querySelector('.meta'); meta.textContent = text;
-    el.querySelector('.state').innerHTML = state === 'spin' ? '<span class="spin"></span>' : state;
+    el.querySelector('.state').innerHTML = state === 'spin' ? '<span class="spin"></span>' : ICON[state] || '';
     if (retry) { const b = document.createElement('button'); b.className = 'retry'; b.textContent = 'Retry'; b.onclick = retry; meta.append(b); }
   }
 
@@ -220,7 +258,7 @@
 
   function fail(el, text, file) {
     active--; el.classList.add('fail');
-    label(el, text, '✕', () => { queue.push({ file, el }); label(el, 'Waiting…', ''); next(); refresh(); });
+    label(el, text, 'bad', () => { queue.push({ file, el }); label(el, 'Waiting…', ''); next(); refresh(); });
     next(); refresh();
   }
 
@@ -239,7 +277,7 @@
       active--;
       el.classList.add(ok ? 'done' : 'fail');
       if (ok) { sent++; sentBytes += file.size; fill.style.width = '100%'; }
-      label(el, text, ok ? '✓' : '✕', ok ? null : () => { queue.push({ file, el }); label(el, 'Waiting…', ''); next(); refresh(); });
+      label(el, text, ok ? 'ok' : 'bad', ok ? null : () => { queue.push({ file, el }); label(el, 'Waiting…', ''); next(); refresh(); });
       next(); refresh();
     };
     xhr.onload = () => xhr.status === 200

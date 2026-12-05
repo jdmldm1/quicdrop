@@ -1,26 +1,101 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#2740fc">
 <title>QuicDrop</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232740fc'/%3E%3Cstop offset='1' stop-color='%2305f8fe'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='48' height='48' rx='11' fill='url(%23g)'/%3E%3Ccircle cx='21' cy='21' r='10.5' fill='none' stroke='%23fff' stroke-width='4.4'/%3E%3Cpath d='M24 24l12 12M38 27v11H27' fill='none' stroke='%23fff' stroke-width='4.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
-  body { max-width: 34rem; margin: 1.5rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.3rem; margin: 0 0 1rem; }
-  select, button, textarea { font: inherit; padding: .5rem .7rem; border-radius: .5rem; border: 1px solid #8886; }
-  button { cursor: pointer; }
-  #drop { border: 2px dashed #8888; border-radius: 1rem; padding: 2.5rem 1rem; text-align: center; margin: 1rem 0; }
-  #drop.on { background: #2563eb22; border-color: #2563eb; }
-  textarea { width: 100%; box-sizing: border-box; height: 5rem; }
-  .row { display: flex; gap: .5rem; margin: .5rem 0; flex-wrap: wrap; }
-  li { margin: .25rem 0; word-break: break-all; }
-  .bad { color: #dc2626; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f6fd; --card: #ffffff; --text: #0c1431; --muted: #5b6785; --line: #e1e7f5; --field: #f7f9fe;
+    --accent: #2740fc; --accent-soft: #2740fc14; --ok: #12a150; --err: #d92d3a;
+    --shadow: 0 1px 2px #0c143114, 0 12px 32px -8px #2740fc26;
+    --grad: linear-gradient(135deg, #2740fc 0%, #0198fe 55%, #05d8fd 100%);
+    font: 16px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #070b1c; --card: #0f1630; --text: #e9eeff; --muted: #94a0c4; --line: #1f2a4d; --field: #0a1026;
+      --accent: #7c93ff; --accent-soft: #7c93ff1f; --ok: #3ddc84; --err: #ff6b76;
+      --shadow: 0 1px 2px #0008, 0 12px 32px -8px #000a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; color: var(--text); background: var(--bg); padding: 0 1rem 2rem; }
+  body::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 15rem; z-index: -1;
+    background: var(--grad); opacity: .95; border-radius: 0 0 28px 28px;
+  }
+  @media (prefers-color-scheme: dark) { body::before { opacity: .55; } }
+  main { max-width: 36rem; margin: 0 auto; padding-top: 1.4rem; }
+
+  header { display: flex; align-items: center; gap: .9rem; margin-bottom: 1.3rem; color: #fff; }
+  .mark { display: block; width: 3rem; height: 3rem; flex: none; border-radius: 14px; box-shadow: 0 6px 18px #0c143140, 0 0 0 2px #ffffff55; }
+  h1 { margin: 0; font-size: 1.55rem; font-weight: 750; letter-spacing: -.02em; line-height: 1.1; }
+  header p { margin: .15rem 0 0; font-size: .92rem; opacity: .92; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow); padding: 1.1rem 1.2rem; margin-bottom: .9rem; }
+  label.cap { display: block; margin-bottom: .45rem; color: var(--muted); font-size: .78rem; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; }
+  select, textarea {
+    width: 100%; font: inherit; color: var(--text); background: var(--field);
+    border: 1px solid var(--line); border-radius: 12px; padding: .65rem .8rem;
+  }
+  select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+  textarea { height: 5.5rem; resize: vertical; }
+
+  button { font: inherit; cursor: pointer; }
+  .primary, .secondary { border-radius: 999px; padding: .6rem 1.2rem; font-weight: 650; border: 1px solid transparent; }
+  .primary { color: #fff; background: var(--grad); box-shadow: 0 6px 16px -4px #2740fc77; }
+  .secondary { color: var(--accent); background: transparent; border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  .secondary:hover { background: var(--accent-soft); }
+  .primary:hover { filter: brightness(1.06); }
+  .row { display: flex; gap: .6rem; margin-top: .8rem; flex-wrap: wrap; }
+
+  #drop { text-align: center; padding: 2.2rem 1rem; border: 2px dashed color-mix(in srgb, var(--accent) 35%, var(--line)); transition: transform .15s, border-color .15s, background .15s; }
+  #drop.on { border-color: #05d8fd; background: color-mix(in srgb, #05d8fd 12%, var(--card)); transform: scale(1.012); }
+  .drop-ic { display: grid; place-items: center; width: 3.6rem; height: 3.6rem; margin: 0 auto .8rem; border-radius: 16px; background: var(--grad); color: #fff; box-shadow: 0 8px 20px -6px #2740fc88; }
+  .drop-ic svg { width: 1.7rem; height: 1.7rem; }
+  #drop b { display: block; font-size: 1.1rem; }
+  #drop span { display: block; color: var(--muted); font-size: .9rem; margin: .2rem 0 .9rem; }
+
+  ul { list-style: none; margin: 0; padding: 0; }
+  #log:empty { display: none; }
+  #log { margin-top: 1.2rem; }
+  li { display: flex; gap: .6rem; align-items: baseline; padding: .6rem .9rem; margin-bottom: .4rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; font-size: .92rem; word-break: break-all; animation: in .2s ease-out; }
+  li::before { content: ""; flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--accent); transform: translateY(-1px); }
+  li.ok::before { background: var(--ok); } li.bad::before { background: var(--err); }
+  li.bad { color: var(--err); }
+  @keyframes in { from { opacity: 0; transform: translateY(4px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
-<h1>QuicDrop</h1>
-<div class="row">Send to <select id="dev"></select></div>
-<div id="drop">Drop files here, or <button id="pick">choose files</button><input id="f" type="file" multiple hidden></div>
-<div class="row"><textarea id="txt" placeholder="Text to send to the device's clipboard"></textarea></div>
-<div class="row"><button id="sendtxt">Send text</button><button id="sendclip">Send my clipboard</button></div>
-<ul id="log"></ul>
+<main>
+  <header>
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2740fc"/><stop offset="1" stop-color="#05f8fe"/></linearGradient></defs>
+      <rect width="48" height="48" rx="11" fill="url(#g)"/>
+      <circle cx="21" cy="21" r="10.5" fill="none" stroke="#fff" stroke-width="4.4"/>
+      <path d="M24 24l12 12M38 27v11H27" fill="none" stroke="#fff" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div><h1>QuicDrop</h1><p>Send files and text to your devices</p></div>
+  </header>
+
+  <div class="card"><label class="cap" for="dev">Send to</label><select id="dev"></select></div>
+
+  <div id="drop" class="card">
+    <div class="drop-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 12l-4-4m4 4l4-4"/><path d="M4 16v3a2 2 0 002 2h12a2 2 0 002-2v-3"/></svg></div>
+    <b>Drop files here</b><span>or pick them from this computer</span>
+    <button id="pick" class="primary" type="button">Choose files</button><input id="f" type="file" multiple hidden>
+  </div>
+
+  <div class="card">
+    <label class="cap" for="txt">Text</label>
+    <textarea id="txt" placeholder="Text to send to the device's clipboard"></textarea>
+    <div class="row"><button id="sendtxt" class="primary" type="button">Send text</button><button id="sendclip" class="secondary" type="button">Send my clipboard</button></div>
+  </div>
+
+  <ul id="log"></ul>
+</main>
 <script>
 const h = new URLSearchParams(location.hash.slice(1));
 if (h.get('t')) sessionStorage.t = h.get('t');
@@ -32,13 +107,13 @@ fetch('/api/devices', { headers: auth }).then(r => r.ok ? r.json() : Promise.rej
   dev.replaceChildren(...d.map(n => new Option(n, n)));
   if (!d.length) say('No paired devices yet: run `qd pair`.', true);
 }).catch(() => say('Cannot reach QuicDrop: reopen this page with `qd ui`.', true));
+const mark = (li, ok, text) => { li.textContent = text; li.className = ok ? 'ok' : 'bad'; };
 async function send(file) {
   const li = say(file.name + ' → ' + dev.value + ' …');
   try {
     const r = await fetch('/api/send/' + encodeURIComponent(dev.value) + '/' + encodeURIComponent(file.name), { method: 'PUT', headers: auth, body: file });
-    li.textContent = file.name + (r.ok ? ' ✓ sent to ' + dev.value : ' ✗ ' + await r.text());
-    if (!r.ok) li.className = 'bad';
-  } catch (e) { li.textContent = file.name + ' ✗ ' + e; li.className = 'bad'; }
+    mark(li, r.ok, file.name + (r.ok ? ' sent to ' + dev.value : ': ' + await r.text()));
+  } catch (e) { mark(li, false, file.name + ': ' + e); }
 }
 const go = fs => [...fs].forEach(send);
 $('pick').onclick = () => $('f').click();
@@ -49,7 +124,7 @@ drop.ondragleave = () => drop.classList.remove('on');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); go(e.dataTransfer.files); };
 async function clip(text, what) {
   const r = await fetch('/api/clip/' + encodeURIComponent(dev.value), { method: 'POST', headers: auth, body: text });
-  say(r.ok ? what + ' sent to ' + dev.value : await r.text(), !r.ok);
+  const li = say(''); mark(li, r.ok, r.ok ? what + ' sent to ' + dev.value : await r.text());
 }
 $('sendtxt').onclick = () => $('txt').value && clip($('txt').value, 'text');
 $('sendclip').onclick = async () => {

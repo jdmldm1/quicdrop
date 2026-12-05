@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The QuicDrop icon runs from #2740FC (blue) to #05F8FE (cyan); the app is themed around it. -->
+    <color name="qd_brand">#2740FC</color>
+    <color name="qd_bg">#F3F6FD</color>
+    <color name="qd_card">#FFFFFF</color>
+</resources>

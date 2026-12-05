@@ -17,7 +17,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="QuicDrop"
-        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        android:theme="@style/Theme.QuicDrop">
 
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
@@ -38,7 +38,7 @@
             android:name=".SendActivity"
             android:exported="true"
             android:label="QuicDrop"
-            android:theme="@android:style/Theme.Material.Light.Dialog">
+            android:theme="@style/Theme.QuicDropSheet">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />

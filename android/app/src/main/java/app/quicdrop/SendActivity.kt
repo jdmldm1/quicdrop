@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -46,15 +45,21 @@ class SendActivity : Activity() {
             text != null -> "text"
             else -> "${uris.size} file(s)"
         }
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 32, 48, 32) }
-        list.addView(TextView(this).apply { this.text = "Send $what to…"; textSize = 18f })
-        status = TextView(this).apply { setPadding(0, 24, 0, 0) }
-        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true; visibility = android.view.View.GONE }
+        val ui = Ui(this)
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(22), ui.dp(22), ui.dp(22), ui.dp(22)) }
+        list.addView(ui.heading("QuicDrop"))
+        list.addView(ui.label("Send $what to…", 20f).apply { typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD); setPadding(0, 0, 0, ui.dp(8)) })
+        status = ui.note("").apply { setPadding(0, ui.dp(12), 0, 0) }
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true; visibility = android.view.View.GONE
+            progressTintList = android.content.res.ColorStateList.valueOf(ui.accent)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(ui.accent)
+        }
 
         val all = devices(this)
         val preferred = Prefs.str(this, Prefs.DEFAULT)
         val devices = all.sortedByDescending { it.name == preferred }
-        if (devices.isEmpty()) list.addView(TextView(this).apply { this.text = "No paired devices yet. Open QuicDrop and pair one." })
+        if (devices.isEmpty()) list.addView(ui.note("No paired devices yet. Open QuicDrop and pair one."))
         val go = { device: Device ->
             when {
                 tree != null -> send(device) { Sender.sendTree(this, device.name, tree) { m -> runOnUiThread { status.text = m } } }
@@ -63,10 +68,8 @@ class SendActivity : Activity() {
             }
         }
         for (device in devices) {
-            list.addView(Button(this).apply {
-                this.text = if (device.name == preferred) "${device.name}  (default)" else device.name
-                setOnClickListener { go(device) }
-            })
+            val isDefault = device.name == preferred
+            list.addView(ui.button(if (isDefault) "★  ${device.name}" else device.name, if (isDefault) Kind.PRIMARY else Kind.SECONDARY) { go(device) })
         }
         list.addView(bar)
         list.addView(status)

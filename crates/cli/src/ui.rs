@@ -49,7 +49,7 @@ fn router(ctx: Arc<Ctx>) -> Router {
 }
 
 async fn page() -> impl IntoResponse {
-    let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'";
+    let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:";
     ([(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp)), (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Html(include_str!("ui.html")))
 }
 
