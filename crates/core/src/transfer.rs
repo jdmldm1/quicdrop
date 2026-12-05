@@ -126,6 +126,11 @@ pub async fn connect(id: &Identity, peer_fingerprint: &str, addr: SocketAddr) ->
 
 /// Connect to a paired device, trying each of its saved addresses in turn (or just `addr`, if given).
 pub async fn connect_peer(id: &Identity, peer: &crate::Peer, addr: Option<&str>) -> Result<Connection> {
+    connect_peer_alpn(id, peer, addr, crate::ALPNS).await
+}
+
+/// [`connect_peer`], offering only the given protocols.
+pub async fn connect_peer_alpn(id: &Identity, peer: &crate::Peer, addr: Option<&str>, alpns: &[&[u8]]) -> Result<Connection> {
     let addrs: Vec<String> = match addr {
         Some(a) => vec![a.to_string()],
         None => peer.addresses_live(),
@@ -133,7 +138,7 @@ pub async fn connect_peer(id: &Identity, peer: &crate::Peer, addr: Option<&str>)
     ensure!(!addrs.is_empty(), "no address known for this device; pass one explicitly");
     let mut last = anyhow::anyhow!("no address");
     for a in addrs {
-        let attempt = async { connect(id, &peer.fingerprint, net::resolve(&a, crate::DEFAULT_PORT).await?).await };
+        let attempt = async { connect_alpn(id, &peer.fingerprint, net::resolve(&a, crate::DEFAULT_PORT).await?, alpns).await };
         match tokio::time::timeout(Duration::from_secs(8), attempt).await {
             Ok(Ok(conn)) => return Ok(conn),
             Ok(Err(e)) => last = e.context(a),
@@ -342,6 +347,13 @@ async fn handle_connection(incoming: quinn::Incoming, trust: Trust, out_dir: Pat
                 Ok(n) => log(format!("device list: {n} update(s) from {who}")),
                 Err(e) => log(format!("device list exchange with {who} failed: {e:#}")),
             }
+        }
+        return;
+    }
+    if tls::is_clip(&conn) {
+        match crate::clip::serve_conn(conn).await {
+            Ok(text) => log(crate::clip::log_line(&who, &text)),
+            Err(e) => log(format!("clipboard from {who} failed: {e:#}")),
         }
         return;
     }

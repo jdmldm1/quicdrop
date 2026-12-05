@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QuicDrop</title>
+<style>
+  :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+  body { max-width: 34rem; margin: 1.5rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 1rem; }
+  select, button, textarea { font: inherit; padding: .5rem .7rem; border-radius: .5rem; border: 1px solid #8886; }
+  button { cursor: pointer; }
+  #drop { border: 2px dashed #8888; border-radius: 1rem; padding: 2.5rem 1rem; text-align: center; margin: 1rem 0; }
+  #drop.on { background: #2563eb22; border-color: #2563eb; }
+  textarea { width: 100%; box-sizing: border-box; height: 5rem; }
+  .row { display: flex; gap: .5rem; margin: .5rem 0; flex-wrap: wrap; }
+  li { margin: .25rem 0; word-break: break-all; }
+  .bad { color: #dc2626; }
+</style>
+<h1>QuicDrop</h1>
+<div class="row">Send to <select id="dev"></select></div>
+<div id="drop">Drop files here, or <button id="pick">choose files</button><input id="f" type="file" multiple hidden></div>
+<div class="row"><textarea id="txt" placeholder="Text to send to the device's clipboard"></textarea></div>
+<div class="row"><button id="sendtxt">Send text</button><button id="sendclip">Send my clipboard</button></div>
+<ul id="log"></ul>
+<script>
+const h = new URLSearchParams(location.hash.slice(1));
+if (h.get('t')) sessionStorage.t = h.get('t');
+history.replaceState(null, '', location.pathname);
+const auth = { Authorization: 'Bearer ' + (sessionStorage.t || '') };
+const $ = id => document.getElementById(id), dev = $('dev'), log = $('log');
+const say = (t, bad) => { const li = document.createElement('li'); li.textContent = t; if (bad) li.className = 'bad'; log.prepend(li); return li; };
+fetch('/api/devices', { headers: auth }).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(d => {
+  dev.replaceChildren(...d.map(n => new Option(n, n)));
+  if (!d.length) say('No paired devices yet: run `qd pair`.', true);
+}).catch(() => say('Cannot reach QuicDrop: reopen this page with `qd ui`.', true));
+async function send(file) {
+  const li = say(file.name + ' → ' + dev.value + ' …');
+  try {
+    const r = await fetch('/api/send/' + encodeURIComponent(dev.value) + '/' + encodeURIComponent(file.name), { method: 'PUT', headers: auth, body: file });
+    li.textContent = file.name + (r.ok ? ' ✓ sent to ' + dev.value : ' ✗ ' + await r.text());
+    if (!r.ok) li.className = 'bad';
+  } catch (e) { li.textContent = file.name + ' ✗ ' + e; li.className = 'bad'; }
+}
+const go = fs => [...fs].forEach(send);
+$('pick').onclick = () => $('f').click();
+$('f').onchange = () => go($('f').files);
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('on'); };
+drop.ondragleave = () => drop.classList.remove('on');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('on'); go(e.dataTransfer.files); };
+async function clip(text, what) {
+  const r = await fetch('/api/clip/' + encodeURIComponent(dev.value), { method: 'POST', headers: auth, body: text });
+  say(r.ok ? what + ' sent to ' + dev.value : await r.text(), !r.ok);
+}
+$('sendtxt').onclick = () => $('txt').value && clip($('txt').value, 'text');
+$('sendclip').onclick = async () => {
+  const r = await fetch('/api/clipboard', { headers: auth });
+  if (!r.ok) return say(await r.text(), true);
+  clip(await r.text(), 'clipboard');
+};
+</script>
