@@ -65,6 +65,11 @@ checked against the paired device's certificate.
 
 - **Right-click → Send to.** `qd sendto` (the installers and a running `qd recv` do this for you) adds one entry per
   paired device: Windows "Send to" menu, Nautilus scripts and a Dolphin menu on Linux. Right-click a file or folder, pick the device.
+  On Windows the menu also has **QuicDrop - Get a link** (a one-off download link, see below).
+- **Windows 11 right-click menu.** Windows 11 hides "Send to" under *Show more options*. For a **QuicDrop** entry in the new menu
+  (a submenu: one item per device, plus *Get a link*) run `cargo build --release -p quicdrop-shell`, then
+  `packaging\windows\shellmenu.ps1` (it asks for administrator rights once: it signs a small package with a certificate that is
+  trusted on this PC only). `shellmenu.ps1 -Remove` takes it out again. It needs the Windows SDK (for `makeappx` and `signtool`).
 - **Drop folders.** Move files into `~/quicdrop/outbox/<device>/` and `qd recv` sends them there once they stop changing,
   then keeps them for three days in `outbox/.sent/`. (`--outbox <dir>` changes the folder, `--no-outbox` turns it off.)
 - **Clipboard.** `qd clip <device>` sends your clipboard (or the text you give); the other device gets it on its clipboard.
@@ -74,7 +79,7 @@ checked against the paired device's certificate.
 - **Tray icon (Windows).** `install.ps1` starts a small icon near the clock (`-NoTray` skips it): right-click → Send files to / Send clipboard to a device, open the send window, or the received folder.
 - **A window.** `qd ui` opens a small window (Edge/Chrome app mode, else your browser) to send by dragging files in, and to send text.
   It listens on this computer only and needs the secret in the address it opened.
-- **Download links.** `qd share file.zip` prints a link and QR code anyone on your network can open to download that one file
+- **Download links.** `qd share file.zip` (or *Send to -> QuicDrop - Get a link* on Windows) prints a link and QR code anyone on your network can open to download that one file
   (once, within 30 minutes by default: `--times`, `--minutes`). TCP 4458; plain HTTP, so share it only on a network you trust.
 - **Other networks, no Tailscale: a relay.** Run `qd relay serve --secret <secret>` on a machine both sides can reach (a server with a
   public address, or your router forwarding UDP 4460 and 20000-20099 to a machine at home) and on each device `qd relay use host:4460 --secret <secret>`

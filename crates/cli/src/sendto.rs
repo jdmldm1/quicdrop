@@ -1,5 +1,5 @@
 //! "Send to" menu entries: right-click a file or folder, pick a device. Windows gets one shortcut per
-//! device in the Send to folder; Linux gets Nautilus scripts and a KDE/Dolphin service menu. Run
+//! device in the Send to folder, plus "QuicDrop - Get a link" (a one-off download link for an unpaired device); Linux gets Nautilus scripts and a KDE/Dolphin service menu. Run
 //! `qd sendto install` again whenever devices change (the Windows receiver also does it by itself).
 
 use anyhow::{Context, Result};
@@ -9,45 +9,48 @@ use std::path::Path;
 use std::path::PathBuf;
 
 const PREFIX: &str = "QuicDrop - ";
+#[cfg(windows)]
+const LINK_ENTRY: &str = "QuicDrop - Get a link.lnk";
 
 pub fn install(dir: &Path, id: &Identity) -> Result<usize> {
     let names: Vec<String> = Peers::load(dir, &id.fingerprint)?.all().iter().map(|(n, _)| n.to_string()).collect();
     let exe = std::env::current_exe().context("cannot find qd itself")?;
-    platform(&names, &exe)?;
+    platform(&names, &exe, true)?;
     Ok(names.len())
 }
 
 pub fn remove(dir: &Path, id: &Identity) -> Result<()> {
     let _ = (dir, id);
-    platform(&[], &std::env::current_exe()?)
+    platform(&[], &std::env::current_exe()?, false)
 }
 
 #[cfg(windows)]
-fn platform(names: &[String], exe: &Path) -> Result<()> {
-    windows(names, exe)
+fn platform(names: &[String], exe: &Path, link: bool) -> Result<()> {
+    windows(names, exe, link)
 }
 
 #[cfg(unix)]
-fn platform(names: &[String], exe: &Path) -> Result<()> {
+fn platform(names: &[String], exe: &Path, _link: bool) -> Result<()> {
     linux(names, exe)
 }
 
 #[cfg(not(any(windows, unix)))]
-fn platform(_: &[String], _: &Path) -> Result<()> {
+fn platform(_: &[String], _: &Path, _: bool) -> Result<()> {
     anyhow::bail!("Send to entries are not supported on this system")
 }
 
 #[cfg(windows)]
-fn windows(names: &[String], exe: &Path) -> Result<()> {
+fn windows(names: &[String], exe: &Path, link: bool) -> Result<()> {
     let folder = PathBuf::from(std::env::var("APPDATA").context("no APPDATA")?).join("Microsoft/Windows/SendTo");
     std::fs::create_dir_all(&folder)?;
     for entry in std::fs::read_dir(&folder)?.flatten() {
         let file = entry.file_name().to_string_lossy().into_owned();
-        if file.starts_with(PREFIX) && file.ends_with(".lnk") && !names.iter().any(|n| file == format!("{PREFIX}{n}.lnk")) {
+        let wanted = names.iter().any(|n| file == format!("{PREFIX}{n}.lnk")) || (link && file == LINK_ENTRY);
+        if file.starts_with(PREFIX) && file.ends_with(".lnk") && !wanted {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    if names.is_empty() {
+    if names.is_empty() && !link {
         return Ok(());
     }
     // Device names are [a-z0-9_-], so they are safe to put inside the script.
@@ -57,6 +60,14 @@ fn windows(names: &[String], exe: &Path) -> Result<()> {
         script += &format!(
             "$l = $s.CreateShortcut('{}'); $l.TargetPath = '{}'; $l.Arguments = 'send --pause {name}'; $l.IconLocation = '{},0'; $l.Description = 'Send with QuicDrop to {name}'; $l.Save()\n",
             lnk.display(), exe.display(), exe.display()
+        );
+    }
+    if link {
+        // Not a device name (those have no spaces), so it cannot clash with one. One file at a time.
+        script += &format!(
+            "$l = $s.CreateShortcut('{}'); $l.TargetPath = '{}'; $l.Arguments = 'share --pause'; $l.IconLocation = '{},0'; $l.Description = 'Get a one-off download link for a file (for a device that is not paired)'; $l.Save()
+",
+            folder.join(LINK_ENTRY).display(), exe.display(), exe.display()
         );
     }
     let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().context("cannot run powershell")?;

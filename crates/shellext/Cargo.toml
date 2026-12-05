@@ -1,0 +1,13 @@
+[package]
+name = "quicdrop-shell"
+version.workspace = true
+edition.workspace = true
+description = "The QuicDrop entry in the Windows 11 right-click menu (an IExplorerCommand, loaded by Explorer through a sparse package)"
+
+[lib]
+name = "quicdrop_shell"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.61"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }

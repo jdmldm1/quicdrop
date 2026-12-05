@@ -122,7 +122,8 @@ enum Cmd {
     /// Make a one-off download link for a file, for a device that is not paired
     Share {
         file: PathBuf,
-        /// Host or address the link should use (default: this device's Tailscale address, else its LAN address)
+        /// Host or address the link should use (default: this device's LAN address, else its Tailscale address:
+        /// whoever you share with is not paired, so they are far more likely to be on the same network than on your tailnet)
         #[arg(long)]
         host: Option<String>,
         #[arg(long, default_value_t = 4458)]
@@ -133,6 +134,9 @@ enum Cmd {
         /// How many downloads it allows
         #[arg(long, default_value_t = 1)]
         times: i64,
+        /// Keep the window open if sharing fails (for the "Send to" menu), until Enter
+        #[arg(long)]
+        pause: bool,
     },
     /// Open a small window for sending by drag and drop (and for sending text)
     Ui {
@@ -231,7 +235,13 @@ async fn main() -> Result<()> {
         }
         Cmd::Clip { peer, text } => clipboard::push(&dir, &id, &peer, text).await?,
         Cmd::Clipd { to } => clipboard::daemon(&dir, &id, to).await?,
-        Cmd::Share { file, host, port, minutes, times } => share_cmd(file, host, port, minutes, times).await?,
+        Cmd::Share { file, host, port, minutes, times, pause } => {
+            let result = share_cmd(file, host, port, minutes, times).await;
+            if pause && result.is_err() {
+                pause_window(false);
+            }
+            result?
+        }
         Cmd::Ui { port, no_open } => ui::run(dir.clone(), id.clone(), port, !no_open).await?,
         Cmd::Relay(cmd) => relay_cmd(cmd, &dir).await?,
         Cmd::Sendto { action } => match action {
@@ -446,7 +456,7 @@ async fn send(dir: &Path, peer: &str, files: &[PathBuf], addr: Option<String>, p
 
 async fn share_cmd(file: PathBuf, host: Option<String>, port: u16, minutes: u64, times: i64) -> Result<()> {
     let share = share::Share::new(file, times)?;
-    let host = host.or_else(default_host).context("cannot find this device's network address; pass --host <ip or name>")?;
+    let host = host.or_else(|| net::lan_ip().or_else(net::tailscale_ip)).context("cannot find this device's network address; pass --host <ip or name>")?;
     let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port);
     let url = share.url(&host, port);
     share::run(share, bind, minutes, |_| {
