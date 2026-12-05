@@ -139,11 +139,41 @@ enum Cmd {
         #[arg(long)]
         no_open: bool,
     },
+    /// Reach devices on other networks through a relay (no Tailscale needed): run one, or use one
+    #[command(subcommand)]
+    Relay(RelayCmd),
     /// Add or remove "Send to" menu entries for your paired devices (right-click a file)
     Sendto {
         #[arg(value_enum, default_value = "install")]
         action: SendtoAction,
     },
+}
+
+#[derive(Subcommand)]
+enum RelayCmd {
+    /// Run a relay on a machine both sides can reach (a server with a public address, or a router port-forward)
+    Serve {
+        /// Control port, UDP
+        #[arg(long, default_value = "0.0.0.0:4460")]
+        bind: SocketAddr,
+        /// Shared secret every device must know (default: the QD_RELAY_SECRET variable, else a new one is made and shown)
+        #[arg(long, env = "QD_RELAY_SECRET")]
+        secret: Option<String>,
+        /// Public UDP ports handed out to devices, FROM-TO (open them all in the firewall)
+        #[arg(long, default_value = "20000-20099")]
+        ports: String,
+    },
+    /// Make this device reachable through a relay
+    Use {
+        /// host:port of the relay's control port
+        server: String,
+        #[arg(long, env = "QD_RELAY_SECRET")]
+        secret: String,
+    },
+    /// Stop using a relay
+    Off,
+    /// Show whether this device uses a relay and the address others reach it on
+    Status,
 }
 
 #[derive(Clone, clap::ValueEnum)]
@@ -200,6 +230,7 @@ async fn main() -> Result<()> {
         Cmd::Clipd { to } => clipboard::daemon(&dir, &id, to).await?,
         Cmd::Share { file, host, port, minutes, times } => share_cmd(file, host, port, minutes, times).await?,
         Cmd::Ui { port, no_open } => ui::run(dir.clone(), id.clone(), port, !no_open).await?,
+        Cmd::Relay(cmd) => relay_cmd(cmd, &dir).await?,
         Cmd::Sendto { action } => match action {
             SendtoAction::Install => println!("Send to entries for {} device(s)", sendto::install(&dir, &id)?),
             SendtoAction::Remove => sendto::remove(&dir, &id)?,
@@ -429,5 +460,46 @@ fn pause_window(ok: bool) {
     } else {
         eprintln!("\nPress Enter to close.");
         let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+async fn relay_cmd(cmd: RelayCmd, dir: &Path) -> Result<()> {
+    use quicdrop_core::relay;
+    match cmd {
+        RelayCmd::Serve { bind, secret, ports } => {
+            let (from, to) = ports.split_once('-').context("--ports must look like 20000-20099")?;
+            let range = from.trim().parse::<u16>().context("bad first port")?..to.trim().parse::<u16>().context("bad last port")?.saturating_add(1);
+            let secret = match secret {
+                Some(s) => s,
+                None => {
+                    let s = net::random_hex(16)?;
+                    println!("new relay secret (give it to every device with `qd relay use <host>:{} --secret ...`):
+
+    {s}
+", bind.port());
+                    s
+                }
+            };
+            println!("open UDP {} and {}-{} in the firewall / port-forward them to this machine", bind.port(), range.start, range.end - 1);
+            relay::serve(bind, secret, range, |m| println!("{m}")).await
+        }
+        RelayCmd::Use { server, secret } => {
+            relay::save(dir, Some(&relay::Config { server: server.clone(), secret }))?;
+            println!("using relay {server}. A running `qd recv` registers within about 20 seconds; check with `qd relay status`.");
+            Ok(())
+        }
+        RelayCmd::Off => {
+            relay::save(dir, None)?;
+            println!("not using a relay any more (restart `qd recv` to stop its keepalive)");
+            Ok(())
+        }
+        RelayCmd::Status => {
+            match relay::load(dir) {
+                None => println!("no relay configured"),
+                Some(c) => println!("relay {}
+reachable at {}", c.server, relay::advertised(dir).unwrap_or_else(|| "(not registered yet: is `qd recv` running?)".into())),
+            }
+            Ok(())
+        }
     }
 }

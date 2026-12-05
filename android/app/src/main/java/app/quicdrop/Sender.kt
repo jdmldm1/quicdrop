@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 
 object Sender {
@@ -31,6 +32,30 @@ object Sender {
         return ""
     }
 
+    /** Send a whole folder (the structure is kept). Blocking. Returns "" or the error. */
+    fun sendTree(context: Context, device: String, tree: Uri, progress: (String) -> Unit = {}): String {
+        val root = DocumentFile.fromTreeUri(context, tree) ?: return "Cannot open that folder"
+        val name = plainFolderName(root.name ?: "folder")
+        val staging = File(context.cacheDir, "outgoing").apply { deleteRecursively(); mkdirs() }
+        val top = File(staging, name).apply { mkdirs() }
+        progress("Reading $name…")
+        try { copyTree(context, root, top) } catch (e: Exception) { return "Could not read the folder: ${e.message}" }
+        progress("Sending $name…")
+        val error = Native.send(configDir(context), device, top.path)
+        top.deleteRecursively()
+        return if (error.isEmpty()) "" else "Failed: $error"
+    }
+
+    private fun copyTree(context: Context, from: DocumentFile, to: File) {
+        for (child in from.listFiles()) {
+            val childName = plainFolderName(child.name ?: continue)
+            if (child.isDirectory) copyTree(context, child, File(to, childName).apply { mkdirs() })
+            else context.contentResolver.openInputStream(child.uri)?.use { input -> File(to, childName).outputStream().use { input.copyTo(it) } }
+        }
+    }
+
+    private fun plainFolderName(raw: String) = raw.filter { it >= ' ' && it !in "<>:\"|?*/\\" }.trim().trim('.').ifEmpty { "folder" }
+
     fun displayName(context: Context, uri: Uri): String {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) return it.getString(0)
@@ -39,8 +64,8 @@ object Sender {
     }
 }
 
-/** Copy into Downloads/QuicDrop (a new name if one exists) and remove the private copy. */
-fun publishToDownloads(context: Context, file: File, name: String = file.name): Boolean = try {
+/** Copy into Downloads/QuicDrop and remove the private copy. Returns where it ended up, or null. */
+fun publishToDownloadsUri(context: Context, file: File, name: String = file.name): Uri? = try {
     val values = ContentValues().apply {
         put(MediaStore.Downloads.DISPLAY_NAME, name)
         put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/QuicDrop")
@@ -48,7 +73,10 @@ fun publishToDownloads(context: Context, file: File, name: String = file.name): 
     val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
     context.contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
     file.delete()
+    uri
 } catch (e: Exception) {
     Status.add("could not move $name to Downloads: ${e.message}")
-    false
+    null
 }
+
+fun publishToDownloads(context: Context, file: File, name: String = file.name): Boolean = publishToDownloadsUri(context, file, name) != null

@@ -24,6 +24,10 @@ object Native {
     external fun pairPoll(): String
     external fun pairCancel()
     external fun syncNow(dir: String): String
+    external fun sendClip(dir: String, peer: String, text: String): String
+    external fun setRelay(dir: String, server: String, secret: String): String
+    external fun relayInfo(dir: String): String
+    external fun progress(): String
 }
 
 class Device(val name: String, val addr: String, val fingerprint: String, val fromFile: Boolean)

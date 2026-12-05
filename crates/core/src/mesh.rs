@@ -237,7 +237,10 @@ pub struct Round {
 
 /// Announce this device, then swap lists with every paired device that is reachable right now.
 pub async fn sync_once(id: &Identity, dir: &Path, log: &Log) -> Result<Round> {
-    announce(dir, id, &net::device_name(), net::local_addrs())?;
+    // Direct addresses first; the relay (if this device uses one) is the last resort.
+    let mut addrs = net::local_addrs();
+    addrs.extend(crate::relay::advertised(dir));
+    announce(dir, id, &net::device_name(), addrs)?;
     let peers = Peers::load(dir, &id.fingerprint)?;
     let mut tasks = JoinSet::new();
     for (name, peer) in peers.all() {

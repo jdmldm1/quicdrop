@@ -85,11 +85,40 @@ class ReceiverService : Service() {
     }
 
     private fun onLog(line: String) {
+        if (line.startsWith("clipboard ")) return onClipboard(line)
         Status.add(line)
         if (!line.startsWith("received ")) return
         val path = line.removePrefix("received ").substringBeforeLast(" from ")
+        val from = line.substringAfterLast(" from ", "another device")
         val file = File(path)
-        if (file.exists() && publishToDownloads(this, file)) Status.add("saved ${file.name} to Downloads/QuicDrop")
+        if (!file.exists()) return
+        val uri = publishToDownloadsUri(this, file) ?: return
+        Status.add("saved ${file.name} to Downloads/QuicDrop")
+        notify("Received ${file.name}", "from $from — tap to open", openIntent(uri, file.name))
+    }
+
+    /** Text pushed from another device lands on this device's clipboard. */
+    private fun onClipboard(line: String) {
+        val rest = line.removePrefix("clipboard ")
+        val who = rest.substringBefore(' ')
+        val text = try { org.json.JSONArray("[" + rest.substringAfter(' ') + "]").getString(0) } catch (e: Exception) { return }
+        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("QuicDrop", text))
+        Status.add("clipboard from $who (${text.length} characters)")
+        notify("Clipboard from $who", "${text.length} characters copied — paste anywhere", null)
+    }
+
+    private fun openIntent(uri: android.net.Uri, name: String): android.app.PendingIntent {
+        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return android.app.PendingIntent.getActivity(this, uri.hashCode(), view, android.app.PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun notify(title: String, text: String, tap: android.app.PendingIntent?) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("arrived", "Received", NotificationManager.IMPORTANCE_DEFAULT))
+        val note = Notification.Builder(this, "arrived").setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setAutoCancel(true)
+        if (tap != null) note.setContentIntent(tap)
+        manager.notify((System.nanoTime() and 0x7fffffff).toInt(), note.build())
     }
 
     companion object {

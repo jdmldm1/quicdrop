@@ -17,7 +17,11 @@ param(
     [string]$AllowFrom = '100.64.0.0/10,LocalSubnet',
     # Where to serve the upload web page, e.g. 192.168.1.20:4456. Default: the Tailscale address if
     # there is one, otherwise no web page.
-    [string]$Http = ''
+    [string]$Http = '',
+    # Share the clipboard with your other devices: received text is put on this PC's clipboard (a task that runs in your
+    # desktop session). -ClipboardTo 'phone,bethel' also sends everything you copy to those devices (off by default).
+    [switch]$Clipboard,
+    [string]$ClipboardTo = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -84,12 +88,12 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-# Inbound UDP 4455 (transfers), TCP 4456 (upload page) UDP 4457 (only used while `qd pair` waits) and UDP 5353 (finding devices on the network),
+# Inbound UDP 4455 (transfers), TCP 4456 (upload page) UDP 4457 (only used while `qd pair` waits), UDP 5353 (finding devices on the network) and TCP 4458 (`qd share` links),
 # only from $AllowFrom.
 foreach ($name in 'quickdrop', 'QuicDrop') {
     Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
-foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457), @('UDP', 5353))) {
+foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457), @('UDP', 5353), @('TCP', 4458))) {
     New-NetFirewallRule -DisplayName 'QuicDrop' -Direction Inbound -Protocol $rule[0] -LocalPort $rule[1] `
         -RemoteAddress ($AllowFrom -split ',') -Program $exe -Action Allow -Profile Any | Out-Null
 }
@@ -99,6 +103,25 @@ foreach ($rule in @(@('UDP', 4455), @('TCP', 4456), @('UDP', 4457), @('UDP', 535
 Unregister-ScheduledTask -TaskName 'quicdrop-sync' -Confirm:$false -ErrorAction SilentlyContinue
 
 Start-ScheduledTask -TaskName $taskName
+
+# Right-click "Send to" entries for each paired device (the receiver keeps them up to date afterwards).
+try { & $exe --config-dir $cfg sendto install | Out-Null } catch { Write-Host "Send to entries: $_" }
+
+# Clipboard: a task in your desktop session (a console session has no clipboard).
+$clipTask = 'quicdrop-clipboard'
+if ($Clipboard) {
+    $clipArgs = "clipd" + $(if ($ClipboardTo) { " --to $ClipboardTo" } else { '' })
+    $clipAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -Command `"& '$exe' --config-dir '$cfg' $clipArgs`""
+    $clipTrigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+    $clipPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+    $clipSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $clipTask -Action $clipAction -Trigger $clipTrigger -Principal $clipPrincipal -Settings $clipSettings -Force | Out-Null
+    Start-ScheduledTask -TaskName $clipTask
+    Write-Host "Clipboard  : sharing on$(if ($ClipboardTo) { ", sending your copies to $ClipboardTo" } else { ' (receiving only)' })"
+} elseif (Get-ScheduledTask -TaskName $clipTask -ErrorAction SilentlyContinue) {
+    Stop-ScheduledTask -TaskName $clipTask -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $clipTask -Confirm:$false
+}
 Start-Sleep -Seconds 2
 Write-Host "Task state : $((Get-ScheduledTask -TaskName $taskName).State)"
 Write-Host "Receiving  : $Out  (UDP 4455, reachable from: $AllowFrom)"

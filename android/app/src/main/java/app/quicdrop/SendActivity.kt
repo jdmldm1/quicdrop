@@ -4,39 +4,76 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.view.Gravity
+import android.os.Handler
+import android.os.Looper
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import kotlin.concurrent.thread
 
-/** Share-sheet target: pick a paired device and the shared files are sent to it. */
+/**
+ * Share-sheet target: pick a paired device and what was shared is sent to it. Files and folders go as
+ * files; plain text goes to the other device's clipboard. With "Share goes straight to the default
+ * device" on, there is nothing to pick.
+ */
 class SendActivity : Activity() {
     private lateinit var list: LinearLayout
     private lateinit var status: TextView
+    private lateinit var bar: ProgressBar
+    private val handler = Handler(Looper.getMainLooper())
+    private var sending = false
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (!sending) return
+            val (done, total) = Native.progress().split('\t').let { (it.getOrNull(0)?.toLongOrNull() ?: 0L) to (it.getOrNull(1)?.toLongOrNull() ?: 0L) }
+            if (total > 0) {
+                bar.isIndeterminate = false
+                bar.max = 1000
+                bar.progress = (done * 1000 / total).toInt()
+            }
+            handler.postDelayed(this, 400)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uris = sharedUris(intent)
+        val tree = intent.getStringExtra(EXTRA_TREE)?.let(Uri::parse)
+        val text = if (uris.isEmpty() && tree == null) intent.getStringExtra(Intent.EXTRA_TEXT) else null
+        val what = when {
+            tree != null -> "a folder"
+            text != null -> "text"
+            else -> "${uris.size} file(s)"
+        }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 32, 48, 32) }
-        list.addView(TextView(this).apply { text = "Send ${uris.size} file(s) to…"; textSize = 18f })
+        list.addView(TextView(this).apply { this.text = "Send $what to…"; textSize = 18f })
         status = TextView(this).apply { setPadding(0, 24, 0, 0) }
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true; visibility = android.view.View.GONE }
 
         val all = devices(this)
         val preferred = Prefs.str(this, Prefs.DEFAULT)
         val devices = all.sortedByDescending { it.name == preferred }
-        if (devices.isEmpty()) list.addView(TextView(this).apply { text = "No paired devices yet. Open QuicDrop and add one." })
+        if (devices.isEmpty()) list.addView(TextView(this).apply { this.text = "No paired devices yet. Open QuicDrop and pair one." })
+        val go = { device: Device ->
+            when {
+                tree != null -> send(device) { Sender.sendTree(this, device.name, tree) { m -> runOnUiThread { status.text = m } } }
+                text != null -> send(device) { Native.sendClip(configDir(this), device.name, text).let { if (it.isEmpty()) "" else "Failed: $it" } }
+                else -> send(device) { Sender.send(this, device.name, uris) { m -> runOnUiThread { status.text = m } } }
+            }
+        }
         for (device in devices) {
             list.addView(Button(this).apply {
-                text = if (device.name == preferred) "${device.name}  (default)" else device.name
-                setOnClickListener { send(device, uris) }
+                this.text = if (device.name == preferred) "${device.name}  (default)" else device.name
+                setOnClickListener { go(device) }
             })
         }
+        list.addView(bar)
         list.addView(status)
         setContentView(list)
         // "Share goes straight to the default device": no extra tap.
         val target = devices.firstOrNull { it.name == preferred }
-        if (Prefs.bool(this, Prefs.QUICK) && target != null && uris.isNotEmpty()) send(target, uris)
+        if (Prefs.bool(this, Prefs.QUICK) && target != null && (uris.isNotEmpty() || tree != null || text != null)) go(target)
     }
 
     private fun sharedUris(intent: Intent): List<Uri> = when (intent.action) {
@@ -45,16 +82,32 @@ class SendActivity : Activity() {
         else -> emptyList()
     }
 
-    private fun send(device: Device, uris: List<Uri>) {
+    /** Run `work` (blocking, returns "" or an error) off the main thread, with a progress bar. */
+    private fun send(device: Device, work: () -> String) {
         for (i in 0 until list.childCount) list.getChildAt(i).isEnabled = false
         if (Prefs.str(this, Prefs.DEFAULT).isEmpty()) Prefs.setStr(this, Prefs.DEFAULT, device.name)
+        bar.visibility = android.view.View.VISIBLE
+        bar.isIndeterminate = true
+        status.text = "Sending to ${device.name}…"
+        sending = true
+        handler.post(ticker)
         thread {
-            val error = Sender.send(this, device.name, uris) { msg -> runOnUiThread { status.text = msg } }
+            val error = work()
             runOnUiThread {
-                status.text = error.ifEmpty { "Sent ${uris.size} file(s) to ${device.name}" }
-                status.gravity = Gravity.START
+                sending = false
+                bar.visibility = android.view.View.GONE
+                status.text = error.ifEmpty { "Sent to ${device.name}" }
                 if (error.isEmpty() && Prefs.bool(this, Prefs.QUICK)) finish()
             }
         }
+    }
+
+    override fun onDestroy() {
+        sending = false
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_TREE = "tree"
     }
 }

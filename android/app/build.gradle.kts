@@ -29,4 +29,5 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // camera scanner for pairing codes
     implementation("com.google.zxing:core:3.5.3")                  // draws the QR codes
     implementation("androidx.appcompat:appcompat:1.7.0")           // the scanner's theme
+    implementation("androidx.documentfile:documentfile:1.0.1")      // reading a chosen folder
 }

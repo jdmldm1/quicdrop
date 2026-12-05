@@ -294,13 +294,22 @@ pub async fn serve_mesh(id: &Identity, dir: &Path, bind: SocketAddr, out_dir: Pa
         move || Peers::load(&dir, &fp)
     };
     let trust: Trust = Arc::new(RwLock::new(load()?.trust_map()));
-    let endpoint = Endpoint::server(tls::server_config(id, trust.clone())?, bind)?;
+    // The receiver's own socket, so the relay keepalive can be sent from the very same port.
+    let socket = std::net::UdpSocket::bind(bind).with_context(|| format!("cannot listen on {bind}"))?;
+    let keep_socket = socket.try_clone()?;
+    let endpoint = Endpoint::new(quinn::EndpointConfig::default(), Some(tls::server_config(id, trust.clone())?), socket, Arc::new(quinn::TokioRuntime))?;
+    crate::discover::start(&id.fingerprint, endpoint.local_addr()?.port());
     let log: Log = Arc::new(log);
+    let relay = tokio::spawn({
+        let (dir, fp, log) = (dir.to_path_buf(), id.fingerprint.clone(), log.clone());
+        crate::relay::keepalive(dir, fp, keep_socket, move |m| log(m))
+    });
     let reload = tokio::spawn(reload_peers(load, trust.clone(), log.clone()));
     let sync = tokio::spawn(crate::mesh::sync_loop(id.clone(), dir.to_path_buf(), log.clone()));
     let served = run_with(endpoint, trust, out_dir, log, Some(crate::mesh::Ctx { dir: dir.to_path_buf(), own: id.fingerprint.clone() })).await;
     reload.abort();
     sync.abort();
+    relay.abort();
     served
 }
 

@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var deviceList: LinearLayout
     private lateinit var log: TextView
     private lateinit var nameText: TextView
+    private lateinit var relayNote: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var pairDialog: AlertDialog? = null
     private val refresh = object : Runnable {
@@ -74,16 +75,22 @@ class MainActivity : Activity() {
         root.addView(button("Show the upload page link") { showUploadLink() })
 
         root.addView(heading("Send"))
-        root.addView(button("Choose files to send…") { pickFiles(PICK_SEND) })
-        root.addView(note("Or use Share → QuicDrop from any app."))
+        root.addView(row(button("Choose files…") { pickFiles(PICK_SEND) }, button("Choose a folder…") { pickTree() }))
+        root.addView(button("Send my clipboard to the default device") { sendClipboard() })
+        root.addView(note("Or use Share → QuicDrop from any app. Shared text goes to the other device's clipboard."))
         root.addView(check("Share goes straight to the default device (★)", Prefs.QUICK))
         root.addView(check("Send new pictures from a folder to the default device", Prefs.WATCH) { on -> if (on) watchPermission() else restartIfRunning() })
         root.addView(EditText(this).apply {
-            hint = "Folder, e.g. Pictures/Screenshots"
+            hint = "Folder, e.g. Pictures/Screenshots or DCIM/Camera (camera backup)"
             setText(Prefs.str(this@MainActivity, Prefs.WATCH_PATH, "Pictures/Screenshots"))
             setSingleLine()
             setOnFocusChangeListener { _, focused -> if (!focused) Prefs.setStr(this@MainActivity, Prefs.WATCH_PATH, text.toString().trim().ifEmpty { "Pictures/Screenshots" }) }
         })
+
+        root.addView(heading("Reach devices on other networks"))
+        relayNote = note("")
+        root.addView(relayNote)
+        root.addView(button("Relay server…") { relayDialog() })
 
         root.addView(heading("Devices"))
         deviceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -105,6 +112,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         nameText.text = "Name: ${ownName(this)}"
+        showRelay()
         showDevices()
         handler.post(refresh)
     }
@@ -217,6 +225,39 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pickTree() = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_TREE)
+
+    private fun sendClipboard() {
+        val device = Prefs.str(this, Prefs.DEFAULT)
+        if (device.isEmpty()) { toast("Pick a default device (★) first"); return }
+        val text = getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isEmpty()) { toast("The clipboard is empty"); return }
+        thread {
+            val error = Native.sendClip(configDir(this), device, text)
+            runOnUiThread { toast(error.ifEmpty { "Clipboard sent to $device" }) }
+        }
+    }
+
+    private fun showRelay() {
+        val info = Native.relayInfo(configDir(this)).split('\t')
+        relayNote.text = if (info.size < 3 || info[0].isEmpty()) "No relay: devices reach each other directly (same network or Tailscale). A relay lets devices on different networks connect; run `qd relay serve` somewhere both can reach."
+        else "Relay ${info[0]} — " + info[2].ifEmpty { "not registered yet (start receiving)" }.let { if (it.startsWith("not")) it else "reachable at $it" }
+    }
+
+    private fun relayDialog() {
+        val current = Native.relayInfo(configDir(this)).split('\t')
+        val server = EditText(this).apply { hint = "Relay address, host:4460 (empty = no relay)"; setSingleLine(); setText(current.getOrElse(0) { "" }) }
+        val secret = EditText(this).apply { hint = "Relay secret"; setSingleLine(); setText(current.getOrElse(1) { "" }) }
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 16, 48, 0); addView(server); addView(secret) }
+        AlertDialog.Builder(this).setTitle("Relay server").setView(form)
+            .setPositiveButton("Save") { _, _ ->
+                val error = Native.setRelay(configDir(this), server.text.toString(), secret.text.toString())
+                toast(error.ifEmpty { "Saved. It takes effect while the receiver runs." })
+                showRelay()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun syncNow() {
         toast("Syncing…")
         thread {
@@ -296,6 +337,10 @@ class MainActivity : Activity() {
         if (result != RESULT_OK || data == null) return
         val uris = data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } } ?: listOfNotNull(data.data)
         when (request) {
+            PICK_TREE -> {
+                try { contentResolver.takePersistableUriPermission(uris.first(), Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                startActivity(Intent(this, SendActivity::class.java).putExtra(SendActivity.EXTRA_TREE, uris.first().toString()))
+            }
             PICK_SEND -> startActivity(
                 Intent(this, SendActivity::class.java).setAction(Intent.ACTION_SEND_MULTIPLE)
                     .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
@@ -338,5 +383,6 @@ class MainActivity : Activity() {
     private companion object {
         const val PICK_SEND = 1
         const val PICK_DEVICES = 2
+        const val PICK_TREE = 3
     }
 }

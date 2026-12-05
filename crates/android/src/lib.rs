@@ -5,7 +5,7 @@
 
 use anyhow::{Context, Result};
 use jni::{objects::{JClass, JString}, sys::{jint, jstring}, JNIEnv};
-use quicdrop_core::{mesh, net, pair, peers, transfer, Identity, Peers};
+use quicdrop_core::{clip, mesh, net, pair, peers, relay, transfer, Identity, Peers};
 use std::{collections::VecDeque, path::{Path, PathBuf}, sync::{Mutex, OnceLock}};
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -15,6 +15,9 @@ fn runtime() -> &'static Runtime {
 }
 
 static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+/// Bytes sent and size of the file being sent (read by `progress`).
+static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RECEIVER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 fn log(msg: String) {
@@ -25,7 +28,7 @@ fn log(msg: String) {
     lines.push_back(msg);
 }
 
-fn text(env: &mut JNIEnv, s: &JString) -> String {
+fn text_of(env: &mut JNIEnv, s: &JString) -> String {
     env.get_string(s).map(Into::into).unwrap_or_default()
 }
 
@@ -47,7 +50,7 @@ fn load(dir: &Path) -> Result<(Identity, Peers)> {
 /// Create the identity on first run; returns this device's fingerprint.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_init(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
-    let dir = PathBuf::from(text(&mut env, &dir));
+    let dir = PathBuf::from(text_of(&mut env, &dir));
     let fingerprint = Identity::load_or_create(&dir).map(|id| id.fingerprint).unwrap_or_else(|e| format!("error: {e:#}"));
     reply(&mut env, &fingerprint)
 }
@@ -56,7 +59,7 @@ pub extern "system" fn Java_app_quicdrop_Native_init(mut env: JNIEnv, _: JClass,
 /// every device can be removed, and removals spread to the other devices).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_peers(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
-    let dir = PathBuf::from(text(&mut env, &dir));
+    let dir = PathBuf::from(text_of(&mut env, &dir));
     let lines = load(&dir).map(|(_, peers)| {
         peers
             .all()
@@ -72,7 +75,7 @@ pub extern "system" fn Java_app_quicdrop_Native_peers(mut env: JNIEnv, _: JClass
 pub extern "system" fn Java_app_quicdrop_Native_addPeer(
     mut env: JNIEnv, _: JClass, dir: JString, name: JString, fingerprint: JString, addr: JString,
 ) -> jstring {
-    let (dir, name, fp, addr) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &name), text(&mut env, &fingerprint), text(&mut env, &addr));
+    let (dir, name, fp, addr) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &name), text_of(&mut env, &fingerprint), text_of(&mut env, &addr));
     let result = (|| {
         let (_, mut peers) = load(&dir)?;
         peers.add(name.trim(), &fp, Some(addr.trim().to_string()).filter(|a| !a.is_empty()))?;
@@ -83,7 +86,7 @@ pub extern "system" fn Java_app_quicdrop_Native_addPeer(
 
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_removePeer(mut env: JNIEnv, _: JClass, dir: JString, name: JString) -> jstring {
-    let (dir, name) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &name));
+    let (dir, name) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &name));
     let result = (|| {
         let (_, mut peers) = load(&dir)?;
         anyhow::ensure!(peers.remove(&name), "no device named {name}");
@@ -95,7 +98,7 @@ pub extern "system" fn Java_app_quicdrop_Native_removePeer(mut env: JNIEnv, _: J
 /// Point at a devices.txt (empty path to stop using one).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_setDevicesFile(mut env: JNIEnv, _: JClass, dir: JString, file: JString) -> jstring {
-    let (dir, file) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &file));
+    let (dir, file) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &file));
     let result = peers::set_devices_file(&dir, Some(PathBuf::from(file)).filter(|f| !f.as_os_str().is_empty()));
     outcome(&mut env, result)
 }
@@ -105,7 +108,7 @@ pub extern "system" fn Java_app_quicdrop_Native_setDevicesFile(mut env: JNIEnv, 
 pub extern "system" fn Java_app_quicdrop_Native_startReceiver(
     mut env: JNIEnv, _: JClass, dir: JString, out: JString, port: jint,
 ) -> jstring {
-    let (dir, out) = (PathBuf::from(text(&mut env, &dir)), PathBuf::from(text(&mut env, &out)));
+    let (dir, out) = (PathBuf::from(text_of(&mut env, &dir)), PathBuf::from(text_of(&mut env, &out)));
     let result = (|| {
         let id = Identity::load_or_create(&dir)?;
         let bind = format!("0.0.0.0:{port}").parse().context("bad port")?;
@@ -135,13 +138,17 @@ pub extern "system" fn Java_app_quicdrop_Native_stopReceiver(_: JNIEnv, _: JClas
 pub extern "system" fn Java_app_quicdrop_Native_send(
     mut env: JNIEnv, _: JClass, dir: JString, peer: JString, file: JString,
 ) -> jstring {
-    let (dir, peer, file) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &peer), PathBuf::from(text(&mut env, &file)));
+    let (dir, peer, file) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &peer), PathBuf::from(text_of(&mut env, &file)));
     let result = runtime().block_on(async {
         let (id, peers) = load(&dir)?;
         let peer = peers.get(&peer).with_context(|| format!("unknown device {peer}"))?;
         let conn = transfer::connect_peer(&id, peer, None).await?;
         let items = transfer::collect(std::slice::from_ref(&file))?;
-        let sent = transfer::send_all(&conn, &items, 1, |_, _, _| {}).await;
+        let sent = transfer::send_all(&conn, &items, 1, |_, done, total| {
+            SENT.store(done, std::sync::atomic::Ordering::Relaxed);
+            SIZE.store(total, std::sync::atomic::Ordering::Relaxed);
+        })
+        .await;
         conn.close(0u32.into(), b"done");
         sent
     });
@@ -159,7 +166,7 @@ pub extern "system" fn Java_app_quicdrop_Native_drainLog(mut env: JNIEnv, _: JCl
 /// Name this device is known by on the others (Android has no useful host name).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_setName(mut env: JNIEnv, _: JClass, name: JString) {
-    net::set_device_name(&text(&mut env, &name));
+    net::set_device_name(&text_of(&mut env, &name));
 }
 
 /// Where other devices can reach this one right now (comma separated).
@@ -171,7 +178,7 @@ pub extern "system" fn Java_app_quicdrop_Native_addresses(mut env: JNIEnv, _: JC
 /// Pair with the device that showed `link` (the text of its QR code). Blocking.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_pairJoin(mut env: JNIEnv, _: JClass, dir: JString, link: JString) -> jstring {
-    let (dir, link) = (PathBuf::from(text(&mut env, &dir)), text(&mut env, &link));
+    let (dir, link) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &link));
     let result = runtime().block_on(async {
         let id = Identity::load_or_create(&dir)?;
         let offer = pair::Offer::parse(&link)?;
@@ -192,7 +199,7 @@ static PAIRING: Mutex<Option<Pairing>> = Mutex::new(None);
 /// a QR code, or `error: ...`. Poll [`pairPoll`] for the outcome.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_pairStart(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
-    let dir = PathBuf::from(text(&mut env, &dir));
+    let dir = PathBuf::from(text_of(&mut env, &dir));
     let started = (|| -> Result<String> {
         let id = Identity::load_or_create(&dir)?;
         let addr = net::local_addrs().into_iter().next().context("no network address: connect to Wi-Fi or Tailscale first")?;
@@ -233,11 +240,47 @@ pub extern "system" fn Java_app_quicdrop_Native_pairCancel(_: JNIEnv, _: JClass)
 /// Swap device lists with the paired devices now (blocking); returns a one-line summary.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_syncNow(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
-    let dir = PathBuf::from(text(&mut env, &dir));
+    let dir = PathBuf::from(text_of(&mut env, &dir));
     let summary = runtime().block_on(async {
         let id = Identity::load_or_create(&dir)?;
         let round = mesh::sync_once(&id, &dir, &(std::sync::Arc::new(log) as transfer::Log)).await?;
         anyhow::Ok(format!("reached {} of {} device(s)", round.reached, round.total))
     });
     reply(&mut env, &summary.unwrap_or_else(|e| format!("error: {e:#}")))
+}
+
+/// Push text to a device's clipboard (blocking).
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_sendClip(mut env: JNIEnv, _: JClass, dir: JString, peer: JString, text: JString) -> jstring {
+    let (dir, peer, text) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &peer), text_of(&mut env, &text));
+    let result = runtime().block_on(async {
+        let (id, peers) = load(&dir)?;
+        let peer = peers.get(&peer).with_context(|| format!("unknown device {peer}"))?;
+        clip::push(&id, peer, &text).await
+    });
+    outcome(&mut env, result)
+}
+
+/// Use a relay (`server` is host:port) or stop using one (empty `server`).
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_setRelay(mut env: JNIEnv, _: JClass, dir: JString, server: JString, secret: JString) -> jstring {
+    let (dir, server, secret) = (PathBuf::from(text_of(&mut env, &dir)), text_of(&mut env, &server), text_of(&mut env, &secret));
+    let config = relay::Config { server: server.trim().to_string(), secret: secret.trim().to_string() };
+    let result = relay::save(&dir, Some(&config).filter(|c| !c.server.is_empty()));
+    outcome(&mut env, result)
+}
+
+/// Tab-separated server, secret and reachable address of the configured relay, or "".
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_relayInfo(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
+    let dir = PathBuf::from(text_of(&mut env, &dir));
+    let info = relay::load(&dir).map(|c| format!("{}	{}	{}", c.server, c.secret, relay::advertised(&dir).unwrap_or_default())).unwrap_or_default();
+    reply(&mut env, &info)
+}
+
+/// "sent<TAB>total" bytes of the file being sent right now.
+#[no_mangle]
+pub extern "system" fn Java_app_quicdrop_Native_progress(mut env: JNIEnv, _: JClass) -> jstring {
+    use std::sync::atomic::Ordering::Relaxed;
+    reply(&mut env, &format!("{}	{}", SENT.load(Relaxed), SIZE.load(Relaxed)))
 }

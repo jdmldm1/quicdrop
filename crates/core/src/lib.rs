@@ -10,6 +10,7 @@ pub mod discover;
 pub mod mesh;
 pub mod net;
 pub mod pair;
+pub mod relay;
 pub mod peers;
 pub mod syncstate;
 pub mod tls;

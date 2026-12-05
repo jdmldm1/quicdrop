@@ -61,6 +61,25 @@ and `qd send` and the list sync try wherever a paired device was just seen befor
 network, or a phone's hotspot, nobody types an address. This is only a hint of where to try: every connection is still
 checked against the paired device's certificate.
 
+## Quick ways to share
+
+- **Right-click → Send to.** `qd sendto` (the installers and a running `qd recv` do this for you) adds one entry per
+  paired device: Windows "Send to" menu, Nautilus scripts and a Dolphin menu on Linux. Right-click a file or folder, pick the device.
+- **Drop folders.** Move files into `~/quicdrop/outbox/<device>/` and `qd recv` sends them there once they stop changing,
+  then keeps them for three days in `outbox/.sent/`. (`--outbox <dir>` changes the folder, `--no-outbox` turns it off.)
+- **Clipboard.** `qd clip <device>` sends your clipboard (or the text you give); the other device gets it on its clipboard.
+  `qd clipd` runs in your desktop session and applies what arrives; `qd clipd --to phone,laptop` also sends every copy you
+  make to those devices (off by default, as clipboards hold passwords). Windows: `install.ps1 -Clipboard [-ClipboardTo phone,bethel]`.
+  On Android, Share → QuicDrop of plain text sends it to the other device's clipboard.
+- **A window.** `qd ui` opens a small window (Edge/Chrome app mode, else your browser) to send by dragging files in, and to send text.
+  It listens on this computer only and needs the secret in the address it opened.
+- **Download links.** `qd share file.zip` prints a link and QR code anyone on your network can open to download that one file
+  (once, within 30 minutes by default: `--times`, `--minutes`). TCP 4458; plain HTTP, so share it only on a network you trust.
+- **Other networks, no Tailscale: a relay.** Run `qd relay serve --secret <secret>` on a machine both sides can reach (a server with a
+  public address, or your router forwarding UDP 4460 and 20000-20099 to a machine at home) and on each device `qd relay use host:4460 --secret <secret>`
+  (the Android app has a *Relay server* button). Each device then also announces a relay address that the others try after the direct ones. The relay only forwards
+  packets: encryption and certificate pinning stay end to end between your devices. One peer at a time per device while it is relayed.
+
 ## Run the receiver at all times
 
 Receives into `~/quicdrop/received` (UDP 4455), starts at boot, restarts if it dies.
@@ -146,7 +165,7 @@ adb install -r androidppuild\outputspk\debugpp-debug.apk
   when the device boots. Devices on the same network are found by themselves (Tailscale is optional).
 - **Browser upload page:** an option serves the same drop page as the computers (TCP 4456, secret in the link) so anyone with a
   browser can send files to the phone; *Show the upload page link* gives a QR code.
-- **Send:** **Share → QuicDrop** from any app. Mark a device as the default (★) and an option makes Share go straight to it,
+- **Send:** **Share → QuicDrop** from any app (files, folders from *Choose a folder…*, or text for the other device's clipboard), with a progress bar and an Open notification when something arrives. Mark a device as the default (★) and an option makes Share go straight to it,
   and another sends new pictures from a folder (default `Pictures/Screenshots`) to it automatically.
 - Not done yet: sending whole folders, a progress bar, and a release signing config.
 
