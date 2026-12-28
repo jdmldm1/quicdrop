@@ -59,7 +59,9 @@ if it changes the device announces the new one at its next sync.
 **Finding devices by themselves:** running receivers advertise themselves on the local network (mDNS, UDP 5353),
 and `qd send` and the list sync try wherever a paired device was just seen before its saved addresses. So on one
 network, or a phone's hotspot, nobody types an address. This is only a hint of where to try: every connection is still
-checked against the paired device's certificate.
+checked against the paired device's certificate. To turn it off, add `"discovery": false` to `settings.json` in the config
+folder (`qd status` shows where) and restart the receiver; saved addresses keep working. Do this on a machine with very many
+network interfaces, such as a Kubernetes node, where it can keep a processor core busy.
 
 ## Quick ways to share
 

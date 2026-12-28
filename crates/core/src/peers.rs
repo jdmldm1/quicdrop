@@ -38,6 +38,9 @@ pub type TrustMap = BTreeMap<String, String>;
 struct Settings {
     /// A shared `devices.txt`, merged in on every load.
     devices_file: Option<PathBuf>,
+    /// `false` turns off finding devices on the local network (mDNS); unset means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discovery: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -58,8 +61,16 @@ pub fn devices_file(dir: &Path) -> Result<Option<PathBuf>> {
 }
 
 pub fn set_devices_file(dir: &Path, file: Option<PathBuf>) -> Result<()> {
+    let path = dir.join("settings.json");
     let devices_file = file.map(std::fs::canonicalize).transpose()?;
-    write_json(&dir.join("settings.json"), &Settings { devices_file })
+    write_json(&path, &Settings { devices_file, ..read_json(&path)? })
+}
+
+/// Whether to find devices on the local network by themselves (mDNS). On unless settings.json says
+/// `"discovery": false`: worth it on a machine with very many network interfaces, such as a Kubernetes
+/// node, where the mDNS thread works on every one of them and can keep a processor core busy.
+pub fn discovery(dir: &Path) -> Result<bool> {
+    Ok(read_json::<Settings>(&dir.join("settings.json"))?.discovery.unwrap_or(true))
 }
 
 fn normalize(fingerprint: &str) -> Result<String> {
@@ -244,6 +255,18 @@ mod tests {
         assert_eq!(reloaded.all().len(), 2);
         assert_eq!(reloaded.trust_map().len(), 2);
         assert_eq!(reloaded.name_of(A).map(|n| n.starts_with("laptop")), Some(true));
+    }
+
+    #[test]
+    fn discovery_is_on_unless_turned_off_and_survives_other_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(discovery(dir.path()).unwrap());
+        std::fs::write(dir.path().join("settings.json"), r#"{"devices_file":null}"#).unwrap();
+        assert!(discovery(dir.path()).unwrap(), "settings from before this option existed");
+        std::fs::write(dir.path().join("settings.json"), r#"{"devices_file":null,"discovery":false}"#).unwrap();
+        assert!(!discovery(dir.path()).unwrap());
+        set_devices_file(dir.path(), None).unwrap();
+        assert!(!discovery(dir.path()).unwrap(), "changing the devices file must not turn it back on");
     }
 
     #[test]

@@ -336,8 +336,12 @@ pub async fn serve_mesh(id: &Identity, dir: &Path, bind: SocketAddr, out_dir: Pa
     let socket = std::net::UdpSocket::bind(bind).with_context(|| format!("cannot listen on {bind}"))?;
     let keep_socket = socket.try_clone()?;
     let endpoint = Endpoint::new(quinn::EndpointConfig::default(), Some(tls::server_config(id, trust.clone())?), socket, Arc::new(quinn::TokioRuntime))?;
-    crate::discover::start(&id.fingerprint, endpoint.local_addr()?.port());
     let log: Log = Arc::new(log);
+    if crate::peers::discovery(dir)? {
+        crate::discover::start(&id.fingerprint, endpoint.local_addr()?.port());
+    } else {
+        log("local-network discovery is off (settings.json)".into());
+    }
     let relay = tokio::spawn({
         let (dir, fp, log) = (dir.to_path_buf(), id.fingerprint.clone(), log.clone());
         crate::relay::keepalive(dir, fp, keep_socket, move |m| log(m))
