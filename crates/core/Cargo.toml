@@ -8,7 +8,7 @@ anyhow = "1"
 blake3 = "1"
 fs4 = "0.13"
 getrandom = "0.3"
-mdns-sd = "0.11"
+mdns-sd = "0.13.11"
 dirs = "6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = "0.13"
