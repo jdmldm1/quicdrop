@@ -1,11 +1,6 @@
-//! Clipboard text between devices: `qd clip <device>` pushes this device's clipboard (or the text
-//! given) to one device, and `qd clipd` keeps the clipboard in this desktop session in step.
-//!
-//! The receiver (`qd recv`) may run where no clipboard is reachable (a Windows scheduled task has no
-//! desktop, a Linux service has no display), so it only writes what arrives to `clip-inbox.json` in
-//! the config folder, and `qd clipd`, which runs in your own session, puts it on the clipboard.
-//! Pushing your clipboard to other devices automatically is opt-in per device (`--to`), because a
-//! clipboard often holds passwords.
+//! The receiver may run where no clipboard is reachable (a Windows scheduled task, a Linux service), so it
+//! writes to `clip-inbox.json`, and `qd clipd`, in the desktop session, applies it. Sending every copy is opt-in
+//! (`--to`) because a clipboard often holds passwords.
 
 use anyhow::{bail, Context, Result};
 use quicdrop_core::{clip, Identity, Peers};
@@ -17,7 +12,6 @@ use std::{
 
 #[derive(Serialize, Deserialize, Default)]
 struct Inbox {
-    /// Changes with every arrival.
     id: u128,
     from: String,
     text: String,
@@ -27,7 +21,6 @@ fn inbox_path(dir: &Path) -> PathBuf {
     dir.join("clip-inbox.json")
 }
 
-/// Called by the receiver for each text that arrives.
 pub fn deliver(dir: &Path, from: &str, text: &str) -> Result<()> {
     let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let tmp = dir.join("clip-inbox.json.tmp");
@@ -52,7 +45,6 @@ fn set(text: &str) -> Result<()> {
     open()?.set_text(text).context("could not write the clipboard")
 }
 
-/// `qd clip <device> [text...]`
 pub async fn push(dir: &Path, id: &Identity, device: &str, text: Vec<String>) -> Result<()> {
     let text = if text.is_empty() { get()? } else { text.join(" ") };
     if text.is_empty() {
@@ -64,7 +56,6 @@ pub async fn push(dir: &Path, id: &Identity, device: &str, text: Vec<String>) ->
     Ok(())
 }
 
-/// `qd clipd`: run in your desktop session.
 pub async fn daemon(dir: &Path, id: &Identity, to: Vec<String>) -> Result<()> {
     let peers = Peers::load(dir, &id.fingerprint)?;
     for name in &to {
@@ -101,7 +92,6 @@ pub async fn daemon(dir: &Path, id: &Identity, to: Vec<String>) -> Result<()> {
     }
 }
 
-/// Send one copied text to one device, in the background. A device removed since `qd clipd` started is skipped.
 async fn push_copy(dir: PathBuf, id: Identity, name: String, text: String) {
     let Ok(peers) = Peers::load(&dir, &id.fingerprint) else { return };
     let Some(peer) = peers.get(&name) else { return };

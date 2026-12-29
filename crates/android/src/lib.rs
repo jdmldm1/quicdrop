@@ -34,7 +34,6 @@ fn runtime() -> &'static Runtime {
 }
 
 static LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
-/// Bytes sent and size of the file being sent (read by `progress`).
 static SENT: AtomicU64 = AtomicU64::new(0);
 static SIZE: AtomicU64 = AtomicU64::new(0);
 static RECEIVER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -55,7 +54,6 @@ fn path_of(env: &mut JNIEnv, s: &JString) -> PathBuf {
     text_of(env, s).into()
 }
 
-/// Return `s` to Java (an empty string on the rare failure to allocate one).
 fn reply(env: &mut JNIEnv, s: &str) -> jstring {
     env.new_string(s).map_or(std::ptr::null_mut(), |j| j.into_raw())
 }
@@ -64,7 +62,6 @@ fn outcome(env: &mut JNIEnv, result: Result<()>) -> jstring {
     reply(env, &result.err().map(|e| format!("{e:#}")).unwrap_or_default())
 }
 
-/// `text`, or `error: <message>`.
 fn text_or_error(text: Result<String>) -> String {
     text.unwrap_or_else(|e| format!("error: {e:#}"))
 }
@@ -79,7 +76,6 @@ fn load(dir: &Path) -> Result<(Identity, Peers)> {
     Ok((id, peers))
 }
 
-/// Create the identity on first run; returns this device's fingerprint.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_init(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
     let dir = path_of(&mut env, &dir);
@@ -132,7 +128,6 @@ pub extern "system" fn Java_app_quicdrop_Native_removePeer(
     outcome(&mut env, result)
 }
 
-/// Point at a devices.txt (empty path to stop using one).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_setDevicesFile(
     mut env: JNIEnv,
@@ -145,7 +140,6 @@ pub extern "system" fn Java_app_quicdrop_Native_setDevicesFile(
     outcome(&mut env, result)
 }
 
-/// Start (or restart) the receiver on UDP `port`, saving into `out`.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_startReceiver(
     mut env: JNIEnv,
@@ -179,7 +173,6 @@ pub extern "system" fn Java_app_quicdrop_Native_stopReceiver(_: JNIEnv, _: JClas
     }
 }
 
-/// Send one file (blocking: call from a background thread).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_send(
     mut env: JNIEnv,
@@ -204,26 +197,22 @@ pub extern "system" fn Java_app_quicdrop_Native_send(
     outcome(&mut env, result)
 }
 
-/// Everything the receiver has logged since the last call.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_drainLog(mut env: JNIEnv, _: JClass) -> jstring {
     let lines: Vec<String> = LOG.lock().unwrap().drain(..).collect();
     reply(&mut env, &lines.join("\n"))
 }
 
-/// Name this device is known by on the others (Android has no useful host name).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_setName(mut env: JNIEnv, _: JClass, name: JString) {
     net::set_device_name(&text_of(&mut env, &name));
 }
 
-/// Where other devices can reach this one right now (comma separated).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_addresses(mut env: JNIEnv, _: JClass) -> jstring {
     reply(&mut env, &net::local_addrs().join(","))
 }
 
-/// Pair with the device that showed `link` (the text of its QR code). Blocking.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_pairJoin(
     mut env: JNIEnv,
@@ -236,7 +225,6 @@ pub extern "system" fn Java_app_quicdrop_Native_pairJoin(
         let id = Identity::load_or_create(&dir)?;
         let offer = pair::Offer::parse(&link)?;
         let name = pair::join(&id, &dir, &offer, &net::device_name()).await?;
-        // Share the device list right away; the receiver does it every 30 s anyway.
         let _ = mesh::sync_once(&id, &dir, &log).await;
         log(format!("paired with {name}"));
         Ok(())
@@ -244,12 +232,10 @@ pub extern "system" fn Java_app_quicdrop_Native_pairJoin(
     outcome(&mut env, result)
 }
 
-/// The pairing wait in progress: its task and its outcome (see `pairPoll`).
 type Pairing = (JoinHandle<()>, Arc<Mutex<String>>);
 static PAIRING: Mutex<Option<Pairing>> = Mutex::new(None);
 
-/// Start waiting (5 minutes) for another device to pair. Returns the `quicdrop://pair?...` link to show as
-/// a QR code, or `error: ...`. Poll `pairPoll` for the outcome.
+/// Returns the link to show as a QR code, or `error: ...`; poll `pairPoll` for the outcome.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_pairStart(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
     let dir = path_of(&mut env, &dir);
@@ -290,7 +276,6 @@ pub extern "system" fn Java_app_quicdrop_Native_pairCancel(_: JNIEnv, _: JClass)
     }
 }
 
-/// Swap device lists with the paired devices now (blocking); returns a one-line summary.
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_syncNow(mut env: JNIEnv, _: JClass, dir: JString) -> jstring {
     let dir = path_of(&mut env, &dir);
@@ -302,7 +287,6 @@ pub extern "system" fn Java_app_quicdrop_Native_syncNow(mut env: JNIEnv, _: JCla
     reply(&mut env, &text_or_error(summary))
 }
 
-/// Push text to a device's clipboard (blocking).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_sendClip(
     mut env: JNIEnv,
@@ -339,7 +323,6 @@ pub extern "system" fn Java_app_quicdrop_Native_fetchApp(
     reply(&mut env, &text_or_error(text))
 }
 
-/// Use a relay (`server` is host:port) or stop using one (empty `server`).
 #[no_mangle]
 pub extern "system" fn Java_app_quicdrop_Native_setRelay(
     mut env: JNIEnv,

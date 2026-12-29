@@ -1,5 +1,3 @@
-//! Small helpers shared by the CLI, the upload page and pairing.
-
 use anyhow::{ensure, Context, Result};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -7,7 +5,6 @@ use std::{
     sync::Mutex,
 };
 
-/// `host` or `host:port` -> socket address (`default_port` if none given).
 pub async fn resolve(addr: &str, default_port: u16) -> Result<SocketAddr> {
     let target = if addr.parse::<Ipv6Addr>().is_ok() {
         format!("[{addr}]:{default_port}")
@@ -25,12 +22,10 @@ pub async fn resolve(addr: &str, default_port: u16) -> Result<SocketAddr> {
 
 static NAME: Mutex<Option<String>> = Mutex::new(None);
 
-/// Use this name for the device instead of the host name (Android has no host name worth showing).
 pub fn set_device_name(name: &str) {
     *NAME.lock().unwrap() = Some(name.to_string());
 }
 
-/// This device's name: the host name, lowercase, plain characters only.
 pub fn device_name() -> String {
     let chosen = NAME.lock().unwrap().clone();
     let raw = chosen
@@ -41,7 +36,6 @@ pub fn device_name() -> String {
     plain_name(plain_chars(&raw).trim_matches('-'))
 }
 
-/// Any text as a device name: `[a-z0-9_-]`, 1 to 32 characters.
 pub fn plain_name(raw: &str) -> String {
     let name: String = plain_chars(raw).chars().take(32).collect();
     if name.is_empty() {
@@ -56,10 +50,8 @@ fn plain_chars(raw: &str) -> String {
     raw.trim().to_lowercase().replace(odd, "-")
 }
 
-/// Free space kept back on the receive disk so a transfer never fills it completely.
 pub const RESERVE: u64 = 64 << 20;
 
-/// Fail unless `dir`'s disk can take `need` more bytes and still have [`RESERVE`] left.
 /// If the free space cannot be determined the transfer is allowed.
 pub fn ensure_space(dir: &Path, need: u64) -> Result<()> {
     let Ok(free) = fs4::available_space(dir) else { return Ok(()) };
@@ -77,14 +69,12 @@ pub fn secret_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// `n` random bytes as lowercase hex.
 pub fn random_hex(n: usize) -> Result<String> {
     let mut bytes = vec![0u8; n];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("no system randomness: {e}"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The secret that guards the upload page, created on first use.
 pub fn web_token(dir: &Path) -> Result<String> {
     let path = dir.join("web-token");
     if let Ok(token) = std::fs::read_to_string(&path) {
@@ -98,7 +88,6 @@ pub fn web_token(dir: &Path) -> Result<String> {
     Ok(token)
 }
 
-/// An IP range such as `10.244.0.0/16`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cidr {
     net: IpAddr,
@@ -133,14 +122,12 @@ impl Cidr {
     }
 }
 
-/// This device's Tailscale IPv4 address, if the `tailscale` command exists and is connected.
 pub fn tailscale_ip() -> Option<String> {
     let out = std::process::Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
     let ip = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_string();
     ip.parse::<Ipv4Addr>().ok().map(|_| ip)
 }
 
-/// The address of the interface this device would use to reach other machines on its network.
 /// Opening a UDP socket "towards" an address sends nothing; it only makes the OS pick a route.
 pub fn lan_ip() -> Option<String> {
     for probe in ["192.0.2.1:9", "10.255.255.254:9", "192.168.255.254:9"] {
@@ -157,8 +144,6 @@ pub fn lan_ip() -> Option<String> {
     None
 }
 
-/// Addresses other devices can try to reach this one on, best first: Tailscale (stable) if present,
-/// then the local network address. Works with no Tailscale at all.
 pub fn local_addrs() -> Vec<String> {
     let mut addrs: Vec<String> = tailscale_ip().into_iter().chain(lan_ip()).collect();
     addrs.dedup();

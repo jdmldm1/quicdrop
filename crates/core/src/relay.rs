@@ -26,14 +26,11 @@ use std::{
 use tokio::{net::UdpSocket, time::timeout};
 
 const MAGIC: &str = "QDR1";
-/// Forget the peer that last sent to an allocated port after this long without traffic.
 const IDLE: Duration = Duration::from_secs(120);
 const MAX_ALLOCATIONS: usize = 256;
 
-/// Where this device's relay is, if it uses one.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Config {
-    /// `host:port` of the relay's control port.
     pub server: String,
     pub secret: String,
 }
@@ -65,7 +62,6 @@ pub fn save(dir: &Path, config: Option<&Config>) -> Result<()> {
 
 #[derive(Serialize, Deserialize)]
 struct State {
-    /// `host:port` that other devices use to reach this one through the relay.
     addr: String,
 }
 
@@ -73,16 +69,13 @@ fn state_path(dir: &Path) -> PathBuf {
     dir.join("relay-state.json")
 }
 
-/// The address other devices can use to reach this one through the relay, once it has been allocated.
 pub fn advertised(dir: &Path) -> Option<String> {
     load(dir)?;
     let state: State = serde_json::from_slice(&std::fs::read(state_path(dir)).ok()?).ok()?;
     Some(state.addr)
 }
 
-// ------------------------------------------------------------------ the device side
-
-/// Ask the relay for this device's port. Uses a throwaway socket: the answer must not land on the QUIC socket.
+/// Uses a throwaway socket: the answer must not land on the QUIC socket.
 async fn allocate(config: &Config, fingerprint: &str) -> Result<String> {
     let server = net::resolve(&config.server, RELAY_PORT).await?;
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
@@ -97,8 +90,7 @@ async fn allocate(config: &Config, fingerprint: &str) -> Result<String> {
     Ok(format!("{host}:{port}"))
 }
 
-/// Keep this device registered with its relay for as long as the receiver runs. `socket` is a clone of
-/// the receiver's own UDP socket, so the relay learns the right outside address.
+/// `socket` is a clone of the receiver's own UDP socket, so the relay learns the right outside address.
 pub(crate) async fn keepalive(ctx: Arc<Ctx>, socket: std::net::UdpSocket) {
     let mut tick = tokio::time::interval(Duration::from_secs(20));
     let mut last_addr = String::new();
@@ -127,9 +119,6 @@ pub(crate) async fn keepalive(ctx: Arc<Ctx>, socket: std::net::UdpSocket) {
     }
 }
 
-// ------------------------------------------------------------------ the relay itself
-
-/// Where a device is right now (as seen from outside its NAT), once it has said so.
 type Owner = Arc<Mutex<Option<SocketAddr>>>;
 
 struct Allocation {
@@ -137,7 +126,6 @@ struct Allocation {
     owner: Owner,
 }
 
-/// Run a relay: control messages on `bind`, one public UDP port per device from `ports`.
 pub async fn serve(bind: SocketAddr, secret: String, ports: Range<u16>, log: impl Fn(String)) -> Result<()> {
     let control = UdpSocket::bind(bind).await.with_context(|| format!("cannot listen on {bind}"))?;
     let last = ports.end.saturating_sub(1);
@@ -182,7 +170,6 @@ pub async fn serve(bind: SocketAddr, secret: String, ports: Range<u16>, log: imp
     }
 }
 
-/// Bind a free public port for the device with fingerprint `fp`; `taken` ports are in use already.
 async fn open_port(ports: &Range<u16>, fp: &str, taken: usize) -> Result<(UdpSocket, u16)> {
     ensure!(taken < MAX_ALLOCATIONS, "the relay is full");
     let span = ports.len();
@@ -198,7 +185,6 @@ async fn open_port(ports: &Range<u16>, fp: &str, taken: usize) -> Result<(UdpSoc
     bail!("no free public port")
 }
 
-/// Pass packets between the device that owns this port and whoever is talking to it.
 async fn forward(socket: UdpSocket, owner: Owner) {
     let mut client: Option<(SocketAddr, Instant)> = None;
     let mut buf = vec![0u8; 2048];
@@ -228,13 +214,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_device_behind_the_relay_is_reachable_through_its_public_port() {
-        // The relay.
         let control = free_addr();
         let ports = 47100..47140;
         let relay = tokio::spawn(serve(control, "s3cret-s3cret".into(), ports, |_| {}));
         tokio::time::sleep(Duration::from_millis(200)).await;
 
-        // The device, configured to use it, receiving normally.
         let (dev, friend) = (device(), device());
         save(dev.path(), Some(&Config { server: control.to_string(), secret: "s3cret-s3cret".into() })).unwrap();
         dev.trust("friend", &friend, None);
@@ -242,12 +226,10 @@ mod tests {
         let sink = lines.clone();
         let server = dev.serve(free_addr(), move |line| sink.lock().unwrap().push(line)).await;
 
-        // It gets a public port and announces it.
         let addr = eventually(|| advertised(dev.path())).await.expect("the device announced its relay address");
         assert!(addr.starts_with("127.0.0.1:471"), "{addr}");
         tokio::time::sleep(Duration::from_millis(300)).await; // the first KEEP
 
-        // Someone who can only reach the relay's port reaches the device, end to end.
         clip::push(&friend.id, &dev.as_peer(addr), "through the relay").await.unwrap();
         let text = eventually(|| lines.lock().unwrap().iter().find_map(|l| clip::parse_log(l))).await;
         assert!(
@@ -255,7 +237,6 @@ mod tests {
             "the device received the text that came through the relay"
         );
 
-        // Nobody without the secret can use the relay.
         let intruder = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         intruder.send_to(format!("{MAGIC} ALLOC wrong-secret {}", "c".repeat(64)).as_bytes(), control).await.unwrap();
         let mut buf = [0u8; 64];

@@ -20,7 +20,6 @@ use std::{
     time::Duration,
 };
 
-/// Trusted peers. Shared with the receiver so it can change while the server runs.
 pub type Trust = Arc<RwLock<TrustMap>>;
 
 fn provider() -> Arc<CryptoProvider> {
@@ -156,7 +155,6 @@ fn server_tls(id: &Identity, verifier: Arc<Pinned>, alpns: &[&[u8]]) -> Result<q
     Ok(cfg)
 }
 
-/// Server config accepting only peers in `trust`, speaking every protocol in [`ALPNS`].
 pub fn server_config(id: &Identity, trust: Trust) -> Result<quinn::ServerConfig> {
     let alpns: Vec<&[u8]> = ALPNS.iter().copied().chain([ALPN_MESH, ALPN_CLIP, ALPN_APP]).collect();
     server_tls(id, Pinned::new(Some(trust)), &alpns)
@@ -168,7 +166,6 @@ pub fn pair_server_config(id: &Identity) -> Result<quinn::ServerConfig> {
     server_tls(id, Pinned::new(None), &[ALPN_PAIR])
 }
 
-/// Client config that only connects to a server presenting `peer_fingerprint`, offering only `alpns`.
 pub fn client_config(id: &Identity, peer_fingerprint: &str, alpns: &[&[u8]]) -> Result<quinn::ClientConfig> {
     let only_peer = TrustMap::from([(peer_fingerprint.to_string(), String::new())]);
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
@@ -182,18 +179,15 @@ pub fn client_config(id: &Identity, peer_fingerprint: &str, alpns: &[&[u8]]) -> 
     Ok(cfg)
 }
 
-/// The fingerprint of the certificate the remote end of `conn` presented.
 pub fn peer_fingerprint(conn: &quinn::Connection) -> Option<String> {
     let certs = conn.peer_identity()?.downcast::<Vec<CertificateDer<'static>>>().ok()?;
     Some(fingerprint_of(certs.first()?))
 }
 
-/// The protocol (ALPN) the handshake settled on.
 pub fn protocol(conn: &quinn::Connection) -> Option<Vec<u8>> {
     conn.handshake_data()?.downcast::<HandshakeData>().ok()?.protocol
 }
 
-/// Which file-transfer protocol the handshake settled on: 2 or 1.
 pub fn protocol_version(conn: &quinn::Connection) -> u8 {
     if protocol(conn).as_deref() == Some(ALPN_V2) {
         2

@@ -1,6 +1,4 @@
-//! Drop folders: anything you move into `<outbox>/<device>/` is sent to that device, then moved
-//! aside into `<outbox>/.sent/` (and forgotten after three days). A file is only picked up once it
-//! has stopped changing, so a copy that is still in progress is not sent half-finished.
+//! A file is only sent once it has stopped changing, so a copy still in progress is not sent half-finished.
 
 use anyhow::Result;
 use quicdrop_api::Node;
@@ -13,16 +11,13 @@ use std::{
 };
 
 const POLL: Duration = Duration::from_secs(3);
-/// How long to leave a device alone after a send to it failed.
 const RETRY: Duration = Duration::from_secs(60);
-/// How long sent items are kept.
 const KEEP: Duration = Duration::from_secs(3 * 24 * 3600);
 
 pub fn default_root() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join("quicdrop").join("outbox"))
 }
 
-/// Total size and newest time: a cheap summary that changes while something is still being written.
 type Stamp = (u64, SystemTime);
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -39,7 +34,6 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((size, newest))
 }
 
-/// Send whatever appears under `root`, for as long as it is polled.
 pub async fn watch(dir: &Path, id: &Identity, root: &Path, log: impl Fn(String)) {
     let mut outbox = Outbox { dir, id, root, log, seen: HashMap::new(), retry_at: HashMap::new() };
     let mut tick = tokio::time::interval(POLL);
@@ -52,14 +46,11 @@ pub async fn watch(dir: &Path, id: &Identity, root: &Path, log: impl Fn(String))
 }
 
 struct Outbox<'a, L> {
-    /// This device's config folder.
     dir: &'a Path,
     id: &'a Identity,
     root: &'a Path,
     log: L,
-    /// What each waiting item looked like last time.
     seen: HashMap<PathBuf, Stamp>,
-    /// Devices that could not be reached, and when to try again.
     retry_at: HashMap<String, Instant>,
 }
 
@@ -81,7 +72,6 @@ impl<L: Fn(String)> Outbox<'_, L> {
         Ok(())
     }
 
-    /// The items in `folder` that have stopped changing. Everything found there is added to `waiting`.
     fn ready(&mut self, folder: &Path, waiting: &mut Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         let mut ready = Vec::new();
         for entry in fs::read_dir(folder)?.flatten() {
@@ -135,7 +125,6 @@ fn age(time: SystemTime) -> Duration {
     SystemTime::now().duration_since(time).unwrap_or_default()
 }
 
-/// Forget sent items older than [`KEEP`].
 fn prune(sent: &Path) {
     let devices = fs::read_dir(sent).into_iter().flatten().flatten();
     for item in devices.flat_map(|device| fs::read_dir(device.path())).flatten().flatten() {

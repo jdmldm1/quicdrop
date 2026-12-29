@@ -1,10 +1,5 @@
-//! Offering the Android app to paired devices, so a phone (or the car box) can update itself from any
-//! computer it is paired with. It rides on the same pinned, mutually authenticated connection as every
-//! other transfer: only a paired device can ask, and the web upload token is not involved.
-//!
-//! The deploy workflow publishes `<config>/apk/quicdrop.apk` together with `quicdrop.apk.version`, a single
-//! number that grows with every build. A device says which version it has; the other side answers with
-//! what it offers and, if that is newer, streams the file right after.
+//! The deploy workflow publishes `<config>/apk/quicdrop.apk` and `quicdrop.apk.version`, a number that grows with
+//! every build; a device is only sent an app newer than the one it has.
 
 use crate::{
     connect::connect_peer,
@@ -19,25 +14,21 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
 };
 
-/// Largest app accepted (256 MiB): an app, not a general download.
 const MAX_APK: u64 = 256 << 20;
 const MAX_MSG: usize = 1024;
 const CHUNK: usize = 64 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Want {
-    /// The version the asking device already has.
     have: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Offer {
-    /// 0 when nothing is published here.
     version: u64,
     size: u64,
 }
 
-/// The published app in `dir`: its version, where it is, and its size.
 pub fn published(dir: &Path) -> Option<(u64, PathBuf, u64)> {
     let apk = dir.join("apk").join("quicdrop.apk");
     let version = std::fs::read_to_string(apk.with_extension("apk.version")).ok()?.trim().parse().ok()?;
@@ -45,8 +36,6 @@ pub fn published(dir: &Path) -> Option<(u64, PathBuf, u64)> {
     (version > 0 && size > 0 && size <= MAX_APK).then_some((version, apk, size))
 }
 
-/// Ask `peer` for an app newer than `have`. If it has one, it is saved to `out` and its version returned;
-/// `None` means there is nothing newer there.
 pub async fn fetch(id: &Identity, peer: &Peer, have: u64, out: &Path) -> Result<Option<u64>> {
     let conn = connect_peer(id, peer, None, &[ALPN_APP]).await?;
     let (mut tx, mut rx) = conn.open_bi().await?;
@@ -75,8 +64,6 @@ pub async fn fetch(id: &Identity, peer: &Peer, have: u64, out: &Path) -> Result<
     Ok(Some(offer.version))
 }
 
-/// Answer one request on an already-authenticated connection; `dir` is this device's config folder.
-/// Returns the version sent, or `None` if there was nothing newer to send.
 pub(crate) async fn serve_conn(conn: quinn::Connection, dir: &Path) -> Result<Option<u64>> {
     let (mut tx, mut rx) = conn.accept_bi().await?;
     let want: Want = read_msg_max(&mut rx, MAX_MSG).await?;
@@ -114,10 +101,8 @@ mod tests {
         let hub_peer = hub.as_peer(addr);
         let dest = phone.path().join("update.apk");
 
-        // Nothing published yet.
         assert_eq!(fetch(&phone.id, &hub_peer, 3, &dest).await.unwrap(), None);
 
-        // An app big enough to need several reads.
         let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::create_dir_all(hub.path().join("apk")).unwrap();
         std::fs::write(hub.path().join("apk/quicdrop.apk"), &bytes).unwrap();

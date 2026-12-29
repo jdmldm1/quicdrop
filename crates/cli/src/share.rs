@@ -1,6 +1,4 @@
-//! `qd share <file>`: a one-off download link, for a device that is not paired. The link carries a
-//! random secret, works for a limited number of downloads and minutes, and then the page is gone.
-//! It is plain HTTP on your local network: share it only with people on that network.
+//! Plain HTTP with a secret in the link: only for people on your own network.
 
 use crate::http::{url_host, NO_STORE};
 use anyhow::{bail, Context, Result};
@@ -31,7 +29,6 @@ pub struct Share {
     done: Notify,
 }
 
-/// Percent-encode everything but unreserved characters (for URLs and `filename*`).
 fn encode(s: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
     s.bytes().map(|b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -85,7 +82,6 @@ async fn download(
         match file.read(&mut buf).await {
             Ok(0) => {
                 if last {
-                    // The last allowed download has been sent: let the page shut down.
                     share.done.notify_one();
                 }
                 None
@@ -108,7 +104,6 @@ async fn download(
     Ok((headers, [NO_STORE], Body::from_stream(stream)).into_response())
 }
 
-/// Serve until the allowed downloads are used or `minutes` pass.
 pub async fn run(share: Arc<Share>, bind: std::net::SocketAddr, minutes: u64, on_ready: impl FnOnce()) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("cannot listen on {bind}"))?;
     on_ready();

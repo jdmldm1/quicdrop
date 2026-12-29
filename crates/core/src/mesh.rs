@@ -1,18 +1,7 @@
-//! The device list, replicated across every paired device by QuicDrop itself.
+//! Devices exchange their lists and keep, per device, the newest entry, so all of them converge. A removed device
+//! stays as a *tombstone*, so the removal spreads instead of being undone by a device that has not heard of it.
 //!
-//! Each device keeps `mesh.json`: one entry per device (keyed by certificate fingerprint) with its
-//! name, the addresses it can be reached on, and when the entry last changed. Paired devices
-//! exchange their lists over a mutually authenticated connection (ALPN `quicdrop-mesh/1`) and keep,
-//! per device, the newest entry, so every device converges on the same list. A device that is
-//! removed is kept as a *tombstone* so the removal spreads instead of being undone by a device that
-//! has not heard of it yet.
-//!
-//! Trust is transitive by design: pairing a new device with any one member makes it a member of the
-//! whole mesh (its fingerprint reaches everyone within about 30 seconds). Anyone you do not want
-//! must be removed (`qd peer rm`), which also spreads.
-//!
-//! Nothing here goes through source control, and no Tailscale is needed: addresses are whatever each
-//! device reports for itself (Tailscale and/or its LAN address).
+//! Trust is transitive by design: pairing with any one member makes a device a member of the whole mesh.
 
 use crate::{
     connect::connect,
@@ -41,9 +30,7 @@ const MAX_ADDRS: usize = 8;
 const MAX_MESH_MSG: usize = 1 << 20;
 /// How many seconds another device's clock may run ahead before its timestamps are pulled back.
 const FUTURE_SLACK: u64 = 300;
-/// How often a running receiver talks to the other devices.
 const ROUND: Duration = Duration::from_secs(30);
-/// How long one address of a device gets to complete an exchange.
 const ATTEMPT: Duration = Duration::from_secs(6);
 
 /// Serialises read-merge-write of `mesh.json` inside this process.
@@ -57,7 +44,6 @@ fn lock() -> MutexGuard<'static, ()> {
 pub struct Entry {
     pub fingerprint: String,
     pub name: String,
-    /// `host` or `host:port`, best first.
     #[serde(default)]
     pub addrs: Vec<String>,
     /// Unix seconds of the last change; the newest entry for a fingerprint wins.
@@ -123,7 +109,6 @@ impl Mesh {
         self.entries.is_empty()
     }
 
-    /// Keep `e` if it is newer than what we have. True if it changed anything.
     fn merge_entry(&mut self, e: Entry) -> bool {
         match self.entries.get(&e.fingerprint) {
             Some(cur) if rank(cur) >= rank(&e) => false,
@@ -153,8 +138,6 @@ impl Mesh {
         changed
     }
 
-    /// Add `fingerprint` as a known device if nothing (not even a removal) is recorded for it yet.
-    /// Used to bring in old `peers.json` and `devices.txt` entries without overriding newer news.
     pub fn seed(&mut self, fingerprint: &str, name: &str, addrs: Vec<String>) -> bool {
         if self.entries.contains_key(fingerprint) {
             return false;
@@ -163,7 +146,7 @@ impl Mesh {
         true
     }
 
-    /// Set (or re-add) a device. `addrs: None` keeps the addresses we already know.
+    /// `addrs: None` keeps the addresses already known.
     pub fn upsert(&mut self, fingerprint: &str, name: &str, addrs: Option<Vec<String>>, now: u64) {
         let known = self.entries.get(fingerprint);
         let addrs = addrs.or_else(|| known.map(|e| e.addrs.clone())).unwrap_or_default();
@@ -171,7 +154,6 @@ impl Mesh {
         self.entries.insert(fingerprint.into(), Entry::new(fingerprint, name, addrs, updated));
     }
 
-    /// Mark a device as removed everywhere.
     pub fn tombstone(&mut self, fingerprint: &str, now: u64) {
         if let Some(e) = self.entries.get_mut(fingerprint) {
             e.removed = true;
@@ -180,7 +162,6 @@ impl Mesh {
     }
 }
 
-/// Tell the mesh this device's own name and addresses (only touches the file if they changed).
 pub fn announce(dir: &Path, id: &Identity, name: &str, addrs: Vec<String>) -> Result<bool> {
     let _guard = lock();
     let mut mesh = Mesh::load(dir)?;
@@ -195,7 +176,6 @@ pub fn announce(dir: &Path, id: &Identity, name: &str, addrs: Vec<String>) -> Re
     Ok(true)
 }
 
-/// Merge another device's list into ours. Returns how many entries were new to us.
 fn absorb(dir: &Path, own: &str, entries: Vec<Entry>) -> Result<usize> {
     let _guard = lock();
     let mut mesh = Mesh::load(dir)?;
@@ -215,8 +195,6 @@ struct Exchange {
     entries: Vec<Entry>,
 }
 
-/// Answer one device-list exchange: take its entries, reply with ours (after merging, so both
-/// sides end up identical). Returns how many entries were new to us.
 pub(crate) async fn serve_conn(conn: quinn::Connection, dir: &Path, own: &str) -> Result<usize> {
     let (mut tx, mut rx) = conn.accept_bi().await?;
     let theirs: Exchange = read_msg_max(&mut rx, MAX_MESH_MSG).await?;
@@ -237,8 +215,6 @@ async fn exchange_at(id: &Identity, dir: &Path, fingerprint: &str, addr: &str) -
     absorb(dir, &id.fingerprint, reply.entries)
 }
 
-/// Swap device lists with one peer, trying each of its addresses in turn. Returns how many entries
-/// were new to us.
 pub async fn exchange(id: &Identity, dir: &Path, peer: &Peer) -> Result<usize> {
     let mut last = anyhow!("no address known for this device");
     for addr in peer.addresses_live() {
@@ -251,16 +227,13 @@ pub async fn exchange(id: &Identity, dir: &Path, peer: &Peer) -> Result<usize> {
     Err(last)
 }
 
-/// What one round of syncing achieved.
 #[derive(Debug, Default)]
 pub struct Round {
     pub reached: usize,
     pub total: usize,
-    /// Entries that were new to this device.
     pub changed: usize,
 }
 
-/// Announce this device, then swap lists with every paired device that is reachable right now.
 pub async fn sync_once(id: &Identity, dir: &Path, log: &(impl Fn(String) + ?Sized)) -> Result<Round> {
     // Direct addresses first; the relay (if this device uses one) is the last resort.
     let mut addrs = net::local_addrs();
@@ -287,7 +260,6 @@ pub async fn sync_once(id: &Identity, dir: &Path, log: &(impl Fn(String) + ?Size
     Ok(round)
 }
 
-/// Sync with the other devices every 30 seconds, for as long as it is polled.
 pub(crate) async fn sync_loop(id: Identity, ctx: Arc<Ctx>) {
     let mut tick = interval(ROUND);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -394,7 +366,6 @@ mod tests {
         assert!(exchange(&a.id, a.path(), &hub_seen_by_a).await.unwrap() >= 1);
         assert_eq!(a.peers().name_of(&carol.id.fingerprint), Some("carol"), "a learned about carol through the hub");
 
-        // A removal made at a spreads back to the hub.
         let mut peers = a.peers();
         assert!(peers.remove("carol"));
         peers.save().unwrap();

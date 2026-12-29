@@ -1,5 +1,3 @@
-//! `qd recv`: the receiver, plus everything that runs beside it (upload page, drop folders, "Send to" menus).
-
 use crate::{args::RecvArgs, clipboard, outbox, sendto, web};
 use anyhow::{bail, Context, Result};
 use quicdrop_core::{clip, net, server, Identity, Peers};
@@ -11,7 +9,6 @@ use std::{
 };
 use tokio::task::JoinSet;
 
-/// Where received files go unless told otherwise.
 pub fn default_out() -> Result<PathBuf> {
     let home = dirs::home_dir().context("no home directory; pass --out")?;
     Ok(home.join("quicdrop/received"))
@@ -46,8 +43,6 @@ fn web_options(dir: &Path, args: &RecvArgs) -> Result<web::Options> {
     })
 }
 
-/// Print what the receiver logs. Text pushed by other devices goes to the inbox that `qd clipd` (in your
-/// desktop session) applies.
 fn report(dir: &Path, line: String) {
     match clip::parse_log(&line) {
         None => println!("{line}"),
@@ -58,7 +53,6 @@ fn report(dir: &Path, line: String) {
     }
 }
 
-/// Serve the upload page on every address in `binds`, until one of them fails.
 async fn upload_pages(binds: Vec<SocketAddr>, out: PathBuf, options: web::Options) -> Result<()> {
     let mut pages = JoinSet::new();
     for addr in binds {
@@ -76,7 +70,6 @@ async fn drop_folders(dir: &Path, id: &Identity, root: Option<PathBuf>) {
     outbox::watch(dir, id, &root, |line| println!("{line}")).await
 }
 
-/// Keep the right-click "Send to" entries in step with the device list (a no-op where unsupported).
 async fn send_to_menus(dir: &Path, id: &Identity) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     loop {

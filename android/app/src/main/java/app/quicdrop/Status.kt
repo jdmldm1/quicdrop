@@ -1,6 +1,5 @@
 package app.quicdrop
 
-/** A small in-memory activity log shown on the main screen. */
 object Status {
     private val lines = ArrayDeque<String>()
 

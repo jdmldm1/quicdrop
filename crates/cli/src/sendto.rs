@@ -1,8 +1,3 @@
-//! "Send to" menu entries: right-click a file or folder, pick a device. Windows gets one shortcut per
-//! device in the Send to folder, plus "QuicDrop - Get a link" (a one-off download link for an unpaired
-//! device); Linux gets Nautilus scripts and a KDE/Dolphin service menu. Run `qd sendto install` again
-//! whenever devices change (a running receiver also does it by itself).
-
 use anyhow::{Context, Result};
 use quicdrop_core::{Identity, Peers};
 use std::path::Path;
@@ -11,7 +6,6 @@ const PREFIX: &str = "QuicDrop - ";
 #[cfg(windows)]
 const LINK_ENTRY: &str = "QuicDrop - Get a link.lnk";
 
-/// Make the entries match the paired devices. Returns how many devices there are.
 pub fn install(dir: &Path, id: &Identity) -> Result<usize> {
     let names: Vec<String> = Peers::load(dir, &id.fingerprint)?.all().iter().map(|(n, _)| n.to_string()).collect();
     let exe = std::env::current_exe().context("cannot find qd itself")?;
@@ -28,7 +22,6 @@ fn platform(_: &[String], _: &Path, _: bool) -> Result<()> {
     anyhow::bail!("Send to entries are not supported on this system")
 }
 
-/// `link` asks for the "Get a link" entry as well.
 #[cfg(windows)]
 fn platform(names: &[String], exe: &Path, link: bool) -> Result<()> {
     let folder = Path::new(&std::env::var("APPDATA").context("no APPDATA")?).join("Microsoft/Windows/SendTo");
@@ -60,7 +53,6 @@ fn platform(names: &[String], exe: &Path, link: bool) -> Result<()> {
         );
     }
     if link {
-        // Not a device name (those have no spaces), so it cannot clash with one. One file at a time.
         let description = "Get a one-off download link for a file (for a device that is not paired)";
         script += &shortcut(LINK_ENTRY, "share --pause", description);
     }
@@ -91,7 +83,6 @@ fn platform(names: &[String], exe: &Path, _link: bool) -> Result<()> {
         std::fs::write(&path, format!("#!/bin/sh\nexec '{}' send --pause {name} \"$@\"\n", exe.display()))?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
     }
-    // Dolphin (KDE) service menu.
     let menus = share.join("kio/servicemenus");
     std::fs::create_dir_all(&menus)?;
     let desktop = menus.join("quicdrop.desktop");

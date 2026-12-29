@@ -1,9 +1,5 @@
-//! Finding paired devices on the local network by themselves (mDNS / DNS-SD), so a device's address
-//! never has to be typed or kept up to date on a LAN, an office network or a phone's hotspot.
-//!
-//! Each running receiver advertises `_quicdrop._udp` with its fingerprint; each also browses for the
-//! others. What is found is only a *hint about where to try*: every connection is still pinned to the
-//! paired device's certificate fingerprint, so a spoofed announcement cannot impersonate anyone.
+//! What is found is only a hint about where to try: every connection is still pinned to the paired device's
+//! certificate, so a spoofed announcement cannot impersonate anyone.
 
 use crate::{identity::is_fingerprint, DEFAULT_PORT};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -14,7 +10,6 @@ use std::{
 
 const SERVICE: &str = "_quicdrop._udp.local.";
 
-/// A device seen on the network right now.
 struct Sighting {
     fingerprint: String,
     /// Its mDNS instance name, which is all a goodbye message carries.
@@ -25,7 +20,6 @@ struct Sighting {
 static LIVE: Mutex<Vec<Sighting>> = Mutex::new(Vec::new());
 static DAEMON: OnceLock<Option<ServiceDaemon>> = OnceLock::new();
 
-/// Addresses (`ip` or `ip:port`) where the device with this fingerprint was last seen, newest knowledge first.
 pub fn live(fingerprint: &str) -> Vec<String> {
     let live = LIVE.lock().unwrap();
     live.iter().find(|s| s.fingerprint == fingerprint).map(|s| s.addrs.clone()).unwrap_or_default()
@@ -43,8 +37,7 @@ fn forget(instance: &str) {
     LIVE.lock().unwrap().retain(|s| s.instance != instance);
 }
 
-/// Advertise this device and start listening for the others. Safe to call more than once; it does
-/// nothing (and never fails the receiver) where multicast is unavailable.
+/// Never fails the receiver: it does nothing where multicast is unavailable.
 pub fn start(own_fingerprint: &str, port: u16) {
     DAEMON.get_or_init(|| match launch(own_fingerprint, port) {
         Ok(daemon) => Some(daemon),
@@ -78,7 +71,6 @@ fn launch(own: &str, port: u16) -> Result<ServiceDaemon, mdns_sd::Error> {
     Ok(daemon)
 }
 
-/// Remember an announced device, unless it is this one or not a QuicDrop device at all.
 fn note(info: &ServiceInfo, own: &str) {
     let Some(fingerprint) = info.get_property_val_str("fp").map(str::to_lowercase) else { return };
     if fingerprint == own || !is_fingerprint(&fingerprint) {

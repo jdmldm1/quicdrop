@@ -11,7 +11,6 @@ import android.provider.MediaStore.MediaColumns
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
-/** Sends new pictures and videos from one folder (default Pictures/Screenshots) to the default device. */
 class Watcher(private val context: Context) {
     private class Media(val uri: Uri, val added: Long)
 
@@ -52,7 +51,6 @@ class Watcher(private val context: Context) {
         Prefs.setLong(context, Prefs.WATCH_SINCE, found.maxOf { it.added })
     }
 
-    /** What was added to `folder` since the last send, oldest first. */
     private fun findNew(collection: Uri, folder: String): List<Media> {
         val since = Prefs.long(context, Prefs.WATCH_SINCE)
         val found = ArrayList<Media>()

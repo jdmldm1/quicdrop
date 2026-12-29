@@ -46,7 +46,6 @@ struct Reply {
     reason: Option<String>,
 }
 
-/// Read the next `n` bytes of `file` into `hasher` without keeping them.
 async fn hash_bytes(file: &mut File, hasher: &mut blake3::Hasher, mut n: u64, buf: &mut [u8]) -> Result<()> {
     while n > 0 {
         let want = buf.len().min(n as usize);
@@ -58,9 +57,6 @@ async fn hash_bytes(file: &mut File, hasher: &mut blake3::Hasher, mut n: u64, bu
     Ok(())
 }
 
-// ---------------------------------------------------------------- sending
-
-/// A file to send and the name it will have on the receiving side (a relative path for folders).
 #[derive(Clone, Debug)]
 pub struct Item {
     pub path: PathBuf,
@@ -68,9 +64,7 @@ pub struct Item {
     pub size: u64,
 }
 
-/// Turn the paths given on the command line into files to send. A directory is walked
-/// recursively and keeps its own name as the top folder (`photos/2024/a.jpg`). Symlinks and
-/// special files are skipped.
+/// Symlinks and special files are skipped.
 pub fn collect(paths: &[PathBuf]) -> Result<Vec<Item>> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<Item>) -> Result<()> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -107,7 +101,6 @@ pub fn collect(paths: &[PathBuf]) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-/// Send one file over `conn` under `wire_name`, calling `progress(done, total)` as bytes move.
 pub async fn send_file(conn: &Connection, path: &Path, wire_name: &str, progress: impl Fn(u64, u64)) -> Result<()> {
     let mut file = File::open(path).await.with_context(|| format!("opening {}", path.display()))?;
     let size = file.metadata().await?.len();
@@ -146,9 +139,7 @@ pub async fn send_file(conn: &Connection, path: &Path, wire_name: &str, progress
     Ok(())
 }
 
-/// Send every item, up to `parallel` files at a time over separate streams of `conn`.
-/// `progress(index, done, total)` is called from several tasks at once. The first error
-/// stops the rest.
+/// `progress` is called from several tasks at once.
 pub async fn send_all(
     conn: &Connection,
     items: &[Item],
@@ -180,9 +171,6 @@ pub async fn send_all(
     Ok(())
 }
 
-// -------------------------------------------------------------- receiving
-
-/// Where an incoming file goes, and what is already there from an earlier attempt.
 #[derive(Debug)]
 struct Target {
     dir: PathBuf,
@@ -196,8 +184,6 @@ fn part_path(out_dir: &Path, rel: &str, prefix_hash: &str, size: u64) -> PathBuf
     out_dir.join(".parts").join(format!("{}.part", &key[..32]))
 }
 
-/// Validate an untrusted header and decide where the file will live. Any error is sent to the
-/// sender as the rejection reason.
 async fn prepare(out_dir: &Path, version: u8, header: &Header) -> Result<Target> {
     ensure!(header.prefix_hash.len() == 64 && header.prefix_hash.bytes().all(|b| b.is_ascii_hexdigit()), "bad header");
     let mut parts =
@@ -212,7 +198,6 @@ async fn prepare(out_dir: &Path, version: u8, header: &Header) -> Result<Target>
     Ok(Target { dir, name, part, have })
 }
 
-/// Receive one file over its own stream, sent with file protocol `version`. Returns where it was stored.
 pub(crate) async fn receive_file(
     out_dir: &Path,
     version: u8,
@@ -229,7 +214,6 @@ pub(crate) async fn receive_file(
         }
     };
 
-    // Resume from whatever a previous attempt of this exact file left behind.
     fs::create_dir_all(part.parent().context("part file has a folder")?).await?;
     let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&part).await?;
     file.set_len(offset).await?;
@@ -289,7 +273,6 @@ mod tests {
         (0..n).map(|i| (i.wrapping_mul(31) ^ (i >> 8)) as u8).collect()
     }
 
-    /// A receiver on a loopback port that trusts one client.
     struct Rig {
         server: Device,
         client: Device,
@@ -356,7 +339,6 @@ mod tests {
         assert_eq!(tls::protocol_version(&conn), 2);
         send_file(&conn, &path, "hello.bin", |_, _| {}).await.unwrap();
         assert_eq!(std::fs::read(rig.out.path().join("hello.bin")).unwrap(), bytes);
-        // Sending it again never overwrites.
         send_file(&conn, &path, "hello.bin", |_, _| {}).await.unwrap();
         assert_eq!(std::fs::read(rig.out.path().join("hello (1).bin")).unwrap(), bytes);
     }
@@ -418,7 +400,6 @@ mod tests {
         }
         let outside = rig.out.path().parent().unwrap();
         assert!(!outside.join("escape.txt").exists() && !outside.join("abs.txt").exists());
-        // Windows-only tricks are defused to plain names rather than refused.
         send_file(&conn, &path, "C:drive.txt", |_, _| {}).await.unwrap();
         assert!(rig.out.path().join("C_drive.txt").exists());
     }
@@ -488,7 +469,6 @@ mod tests {
         let nested = [Item { path: path.clone(), name: "dir/legacy.txt".into(), size: 12 }];
         let err = send_all(&conn, &nested, 1, |_, _, _| {}).await.unwrap_err();
         assert!(err.to_string().contains("older QuicDrop"), "{err}");
-        // And if a v1 client sends a path anyway, the receiver flattens it (the old behaviour).
         send_file(&conn, &path, "x/y/flat.txt", |_, _| {}).await.unwrap();
         assert!(rig.out.path().join("flat.txt").exists());
     }

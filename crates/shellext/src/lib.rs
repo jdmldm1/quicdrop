@@ -1,9 +1,5 @@
-//! The "QuicDrop" entry in the Windows 11 right-click menu: a submenu with one item per paired device, plus
-//! "Get a link". Windows 11 only shows a verb in its new menu when it is an `IExplorerCommand` declared by a
-//! package, so this DLL is registered through a sparse package (packaging/windows/shellmenu.ps1). It does no
-//! work itself: choosing an item runs `qd send --pause <device> <files>` (or `qd share --pause <file>`), the
-//! same commands the Send to menu uses, and the device list is read from the Send to shortcuts `qd` keeps
-//! in step with the paired devices.
+//! Windows 11 only shows a verb in its new menu when it is an `IExplorerCommand` declared by a package, so this DLL
+//! is registered through a sparse package (packaging/windows/shellmenu.ps1).
 #![cfg(windows)]
 
 use std::{cell::Cell, ffi::c_void, os::windows::process::CommandExt, path::PathBuf, process::Command};
@@ -32,7 +28,6 @@ fn title(text: &str) -> Result<PWSTR> {
     unsafe { SHStrDupW(&HSTRING::from(text)) }
 }
 
-/// Device names: one "QuicDrop - <device>.lnk" per device is kept in the Send to folder.
 fn devices() -> Vec<String> {
     let folder =
         PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Microsoft").join("Windows").join("SendTo");
@@ -49,8 +44,6 @@ fn devices() -> Vec<String> {
     names.sort();
     names
 }
-
-// ---------------------------------------------------------------- the top item: "QuicDrop >"
 
 #[implement(IExplorerCommand)]
 struct Root;
@@ -90,14 +83,10 @@ impl IExplorerCommand_Impl for Root_Impl {
     }
 }
 
-// ---------------------------------------------------------------- the submenu items
-
 #[implement(IExplorerCommand)]
 struct Item {
     label: String,
-    /// Arguments for `qd`, before the selected paths.
     args: Vec<String>,
-    /// Only the first selected file is used (a download link is for one file).
     one: bool,
 }
 
@@ -135,7 +124,6 @@ impl IExplorerCommand_Impl for Item_Impl {
         if paths.is_empty() {
             return Ok(());
         }
-        // A console window, as the Send to menu has: it shows progress, and the link or the error.
         Command::new(bin_dir().join("qd.exe"))
             .args(&self.args)
             .args(&paths)
@@ -187,8 +175,6 @@ impl IEnumExplorerCommand_Impl for Items_Impl {
         Ok(Items { list: self.list.clone(), pos: Cell::new(self.pos.get()) }.into())
     }
 }
-
-// ---------------------------------------------------------------- COM plumbing
 
 #[implement(IClassFactory)]
 struct Factory;

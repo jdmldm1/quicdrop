@@ -4,7 +4,6 @@ use anyhow::{ensure, Result};
 use quinn::{RecvStream, SendStream};
 use serde::{de::DeserializeOwned, Serialize};
 
-/// Largest message accepted where the caller has no better limit.
 const MAX_MSG: usize = 64 * 1024;
 
 pub async fn write_msg(tx: &mut SendStream, msg: &impl Serialize) -> Result<()> {

@@ -12,10 +12,7 @@ import android.os.Looper
 import java.io.File
 import org.json.JSONArray
 
-/**
- * Runs the QUIC receiver (UDP 4455) as a foreground service. Files land in the app's own folder
- * first (the Rust side writes plain paths), then move to Downloads/QuicDrop through MediaStore.
- */
+/** Files land in the app's own folder first, because the Rust side writes plain paths, then move to Downloads. */
 class ReceiverService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var ticks = 0
@@ -23,7 +20,6 @@ class ReceiverService : Service() {
     private var watcher: Watcher? = null
     private var multicast: WifiManager.MulticastLock? = null
 
-    /** Every second: act on what the Rust side has logged. */
     private val pump = object : Runnable {
         override fun run() {
             Native.drainLog().lines().filter { it.isNotBlank() }.forEach(::onLog)
@@ -58,7 +54,6 @@ class ReceiverService : Service() {
         multicast = wifi.createMulticastLock("quicdrop").apply { setReferenceCounted(false); acquire() }
     }
 
-    /** The optional parts follow the settings every time the service is (re)started. */
     private fun applySettings() {
         stopOptionalParts()
         if (Prefs.bool(this, Prefs.WEB)) web = UploadServer(this).also { it.start() }
@@ -120,7 +115,6 @@ class ReceiverService : Service() {
         @Volatile var running = false
             private set
 
-        /** Start the receiver, or restart it so that changed settings take effect. */
         fun start(context: Context) {
             context.startForegroundService(Intent(context, ReceiverService::class.java))
         }

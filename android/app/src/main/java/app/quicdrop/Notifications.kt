@@ -10,7 +10,6 @@ import android.net.Uri
 import android.webkit.MimeTypeMap
 
 object Notifications {
-    /** The permanent one that keeps the receiver running; tapping it opens the app. */
     fun receiving(context: Context): Notification =
         builder(context, "receiver", "Receiver", NotificationManager.IMPORTANCE_LOW)
             .setContentTitle("QuicDrop is receiving")
@@ -19,7 +18,6 @@ object Notifications {
             .setOngoing(true)
             .build()
 
-    /** A file arrived: tapping opens it, and a button opens the folder it is in. */
     fun file(context: Context, uri: Uri, name: String, from: String) {
         val extension = name.substringAfterLast('.', "").lowercase()
         val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "*/*"
@@ -33,7 +31,6 @@ object Notifications {
         post(context, note)
     }
 
-    /** Text arrived and is on the clipboard. */
     fun clipboard(context: Context, from: String, length: Int) =
         post(context, arrival(context, "Clipboard from $from", "$length characters copied — paste anywhere"))
 

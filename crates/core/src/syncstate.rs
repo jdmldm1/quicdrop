@@ -1,5 +1,3 @@
-//! Remembers how the last `qd sync` went, so a timer that fails silently is visible in `qd status`.
-
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -8,7 +6,6 @@ use std::{
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct SyncStatus {
-    /// Unix seconds; 0 = never.
     pub last_attempt: u64,
     pub last_success: u64,
     pub last_error: Option<String>,
@@ -18,12 +15,10 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// The saved status (empty if there is none yet or it cannot be read).
 pub fn read(dir: &Path) -> SyncStatus {
     std::fs::read(dir.join("sync-status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Note the result of a sync that just finished.
 pub fn record(dir: &Path, error: Option<&str>) -> anyhow::Result<()> {
     let mut status = read(dir);
     status.last_attempt = now();
@@ -35,7 +30,6 @@ pub fn record(dir: &Path, error: Option<&str>) -> anyhow::Result<()> {
     Ok(std::fs::write(dir.join("sync-status.json"), serde_json::to_vec_pretty(&status)?)?)
 }
 
-/// "3 min ago", "never", ...
 pub fn ago(then: u64, now: u64) -> String {
     if then == 0 {
         return "never".into();
@@ -48,7 +42,6 @@ pub fn ago(then: u64, now: u64) -> String {
     }
 }
 
-/// One line for humans.
 pub fn describe(status: &SyncStatus, now: u64) -> String {
     match (&status.last_error, status.last_attempt) {
         (_, 0) => "never run".into(),

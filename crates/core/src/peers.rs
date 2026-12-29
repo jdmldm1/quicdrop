@@ -1,5 +1,3 @@
-//! The paired devices, by name: a view of the replicated device list for everything that sends or receives.
-
 use crate::{discover, identity::is_fingerprint, mesh::Mesh, syncstate};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -11,20 +9,16 @@ use std::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer {
     pub fingerprint: String,
-    /// Preferred `host` or `host:port` (a Tailscale or LAN address, or a name).
     pub addr: Option<String>,
-    /// Further addresses to try if `addr` does not answer.
     #[serde(default)]
     pub alt: Vec<String>,
 }
 
 impl Peer {
-    /// Every address to try, best first.
     pub fn addresses(&self) -> Vec<&str> {
         self.addr.iter().chain(&self.alt).map(String::as_str).collect()
     }
 
-    /// Like [`Peer::addresses`], but with wherever the device was just seen on the local network first.
     pub fn addresses_live(&self) -> Vec<String> {
         let mut all = discover::live(&self.fingerprint);
         for a in self.addresses() {
@@ -36,14 +30,11 @@ impl Peer {
     }
 }
 
-/// Trusted fingerprint -> device name.
 pub type TrustMap = BTreeMap<String, String>;
 
 #[derive(Serialize, Deserialize, Default)]
 struct Settings {
-    /// A shared `devices.txt`, merged in on every load.
     devices_file: Option<PathBuf>,
-    /// `false` turns off finding devices on the local network (mDNS); unset means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discovery: Option<bool>,
 }
@@ -69,7 +60,6 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(std::fs::write(path, serde_json::to_vec_pretty(value)?)?)
 }
 
-/// The `devices.txt` this device imports from, if any.
 pub fn devices_file(dir: &Path) -> Result<Option<PathBuf>> {
     Ok(read_json::<Settings>(&settings_path(dir))?.devices_file)
 }
@@ -80,9 +70,8 @@ pub fn set_devices_file(dir: &Path, file: Option<PathBuf>) -> Result<()> {
     write_json(&path, &Settings { devices_file, ..read_json(&path)? })
 }
 
-/// Whether to find devices on the local network by themselves (mDNS). On unless settings.json says
-/// `"discovery": false`: worth it on a machine with very many network interfaces, such as a Kubernetes
-/// node, where the mDNS thread works on every one of them and can keep a processor core busy.
+/// Can be turned off because mDNS keeps a processor core busy on machines with very many network interfaces, such
+/// as Kubernetes nodes.
 pub fn discovery(dir: &Path) -> Result<bool> {
     Ok(read_json::<Settings>(&settings_path(dir))?.discovery.unwrap_or(true))
 }
@@ -93,7 +82,6 @@ fn normalize(fingerprint: &str) -> Result<String> {
     Ok(fp)
 }
 
-/// Parse `name fingerprint [address]` lines (`#` comments allowed), skipping this device.
 pub fn parse_devices(text: &str, own_fingerprint: &str) -> Result<BTreeMap<String, Peer>> {
     let mut peers = BTreeMap::new();
     for (n, line) in text.lines().enumerate() {
@@ -109,7 +97,6 @@ pub fn parse_devices(text: &str, own_fingerprint: &str) -> Result<BTreeMap<Strin
     Ok(peers)
 }
 
-/// Bring a pre-mesh `peers.json` into the list, once. True if there was one.
 fn import_legacy(dir: &Path, mesh: &mut Mesh) -> Result<bool> {
     let legacy = dir.join("peers.json");
     if !legacy.exists() {
@@ -124,7 +111,6 @@ fn import_legacy(dir: &Path, mesh: &mut Mesh) -> Result<bool> {
     Ok(true)
 }
 
-/// Bring in what the configured `devices.txt` lists and the mesh has never heard of. True if anything was new.
 fn import_devices_file(dir: &Path, own: &str, mesh: &mut Mesh) -> Result<bool> {
     let Some(file) = devices_file(dir)? else { return Ok(false) };
     let text = match std::fs::read_to_string(&file) {
@@ -139,8 +125,6 @@ fn import_devices_file(dir: &Path, own: &str, mesh: &mut Mesh) -> Result<bool> {
     Ok(changed)
 }
 
-/// Paired devices: everything in the replicated device list ([`crate::mesh`]). Entries from an old
-/// `peers.json` or from a `devices.txt` are brought into that list once, then it is the only source.
 pub struct Peers {
     mesh: Mesh,
     dir: PathBuf,
@@ -174,7 +158,6 @@ impl Peers {
         self.view = view;
     }
 
-    /// Persist changes; they reach the other devices at their next sync.
     pub fn save(&self) -> Result<()> {
         self.mesh.save(&self.dir)
     }
@@ -186,7 +169,6 @@ impl Peers {
         Ok(())
     }
 
-    /// Remove a device here and, once synced, on every device.
     pub fn remove(&mut self, name: &str) -> bool {
         let Some(fingerprint) = self.view.get(name).map(|p| p.fingerprint.clone()) else { return false };
         self.mesh.tombstone(&fingerprint, syncstate::now());
@@ -194,7 +176,6 @@ impl Peers {
         true
     }
 
-    /// The name a device is known by here, if it is paired.
     pub fn name_of(&self, fingerprint: &str) -> Option<&str> {
         self.all().into_iter().find(|(_, p)| p.fingerprint == fingerprint).map(|(name, _)| name)
     }
@@ -203,12 +184,10 @@ impl Peers {
         self.view.get(name)
     }
 
-    /// [`Peers::get`], or an error that names the device.
     pub fn require(&self, name: &str) -> Result<&Peer> {
         self.get(name).with_context(|| format!("unknown device {name}; pair first"))
     }
 
-    /// Every paired device as (name, peer).
     pub fn all(&self) -> Vec<(&str, &Peer)> {
         self.view.iter().map(|(n, p)| (n.as_str(), p)).collect()
     }

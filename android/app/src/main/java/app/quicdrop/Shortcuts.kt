@@ -6,19 +6,13 @@ import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 
-/**
- * One share-sheet shortcut per paired device, so "Share" shows "shiloh", "ottocast", ... by name and a
- * single tap sends there (the system hands the chosen shortcut's id to [SendActivity]).
- */
 object Shortcuts {
     private const val CATEGORY = "app.quicdrop.category.DEVICE"
     private const val PREFIX = "device:"
     private var published = ""
 
-    /** The device a share-sheet shortcut stands for, from the id the system passes along. */
     fun deviceOf(shortcutId: String?): String? = shortcutId?.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)
 
-    /** Publish the current devices (the default one first). Cheap to call often: it only acts on a change. */
     fun publish(context: Context) {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
         val preferred = Prefs.str(context, Prefs.DEFAULT)

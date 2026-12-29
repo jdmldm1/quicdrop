@@ -28,12 +28,10 @@ use tokio::time::timeout;
 const SCHEME: &str = "quicdrop://pair?";
 const MAX_WRONG: u32 = 5;
 
-/// What the pairing code carries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
     pub name: String,
     pub fingerprint: String,
-    /// Host (IP or MagicDNS name) to reach this device on; no port.
     pub addr: String,
     pub secret: String,
 }
@@ -90,7 +88,6 @@ impl Offer {
     }
 }
 
-/// `name`, or `name-2`, `name-3`... if another device already has it.
 fn unique_name(peers: &Peers, name: &str, fingerprint: &str) -> String {
     if let Some(existing) = peers.name_of(fingerprint) {
         return existing.to_string();
@@ -101,7 +98,6 @@ fn unique_name(peers: &Peers, name: &str, fingerprint: &str) -> String {
     candidates.find(|n| peers.get(n).is_none()).expect("endless iterator")
 }
 
-/// Trust a device from now on. Returns the name it is stored under.
 fn store(dir: &Path, id: &Identity, name: &str, fingerprint: &str, addr: Option<String>) -> Result<String> {
     let mut peers = Peers::load(dir, &id.fingerprint)?;
     let name = unique_name(&peers, name, fingerprint);
@@ -121,22 +117,18 @@ struct JoinReply {
     ok: bool,
 }
 
-/// A device that just paired with us.
 #[derive(Debug)]
 pub struct Joined {
-    /// The name it is stored under.
     pub name: String,
     pub fingerprint: String,
 }
 
-/// Wait up to `wait` for one device to pair, using the secret in `offer`.
 pub async fn host(id: &Identity, dir: &Path, bind: SocketAddr, offer: &Offer, wait: Duration) -> Result<Joined> {
     let endpoint = Endpoint::server(tls::pair_server_config(id)?, bind)
         .with_context(|| format!("cannot listen on {bind} (is another `qd pair` running?)"))?;
     host_on(endpoint, id, dir, offer, wait).await
 }
 
-/// [`host`] on an endpoint you made.
 async fn host_on(endpoint: Endpoint, id: &Identity, dir: &Path, offer: &Offer, wait: Duration) -> Result<Joined> {
     let accept = async {
         let mut wrong = 0;
@@ -176,13 +168,11 @@ async fn serve_one(incoming: quinn::Incoming, id: &Identity, dir: &Path, secret:
     Ok(joined)
 }
 
-/// Pair with the device that made `offer`. Returns the name it is stored under.
 pub async fn join(id: &Identity, dir: &Path, offer: &Offer, own_name: &str) -> Result<String> {
     let addr = net::resolve(&offer.addr, PAIR_PORT).await?;
     join_at(id, dir, addr, offer, own_name).await
 }
 
-/// [`join`] to an explicit socket address.
 async fn join_at(id: &Identity, dir: &Path, addr: SocketAddr, offer: &Offer, own_name: &str) -> Result<String> {
     let conn = dial(id, &offer.fingerprint, addr, &[ALPN_PAIR]).await.with_context(|| {
         format!("cannot reach {} (is `qd pair` still running there, and is this the right code?)", offer.name)
@@ -276,7 +266,6 @@ mod tests {
         assert!(a.peers().all().is_empty(), "nothing may be trusted yet");
         assert!(b.peers().all().is_empty());
 
-        // The right code still works afterwards, once.
         join_at(&b.id, b.path(), addr, &offer, "beta").await.unwrap();
         host.await.unwrap().unwrap();
         let again = join_at(&b.id, b.path(), addr, &offer, "beta").await;
@@ -287,7 +276,6 @@ mod tests {
     async fn the_host_must_match_the_fingerprint_in_the_code() {
         let (a, b, impostor) = (device(), device(), device());
         let real = Offer::new("alpha", &a.id.fingerprint, "127.0.0.1").unwrap();
-        // The code names `impostor`'s fingerprint, but `a` is the one listening.
         let (addr, _host) = start_host(&a, &real).await;
         let forged = Offer::new("alpha", &impostor.id.fingerprint, "127.0.0.1").unwrap();
         assert!(join_at(&b.id, b.path(), addr, &forged, "beta").await.is_err());

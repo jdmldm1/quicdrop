@@ -10,12 +10,10 @@ import android.provider.MediaStore
 import android.widget.Toast
 import java.io.File
 
-/** Downloads/QuicDrop, where received files are kept. */
 object Downloads {
     private const val FOLDER_URI =
         "content://com.android.externalstorage.documents/document/primary%3ADownload%2FQuicDrop"
 
-    /** Move a file from the app's own storage into the folder. Returns where it ended up, or null. */
     fun save(context: Context, file: File, name: String = file.name): Uri? = try {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -30,7 +28,6 @@ object Downloads {
         null
     }
 
-    /** Opens the folder in the file manager. */
     fun folderIntent(): Intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(Uri.parse(FOLDER_URI), "vnd.android.document/directory")
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

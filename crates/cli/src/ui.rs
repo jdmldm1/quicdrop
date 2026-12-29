@@ -1,7 +1,5 @@
-//! `qd ui`: a small window (your browser, in app mode where possible) for sending files by dropping
-//! them and for sending text, without a terminal. It listens on this computer only, and every request
-//! must carry the secret that was put in the address it opened with (and the right Host header), so
-//! neither another computer nor another website can drive it.
+//! Listens on this computer only, and every request must carry the secret from the address it opened with and the
+//! right Host header, so neither another computer nor another website can drive it.
 
 use crate::http::{bearer, header_str, internal, json, page, Failure};
 use anyhow::{Context, Result};
@@ -27,12 +25,10 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-/// Files on their way out are kept here, in the config folder, until they are sent.
 const STAGING: &str = "ui-staging";
 
 struct Ctx {
     dir: PathBuf,
-    /// Where received files land (what `qd recv` writes into): listed and opened from the window.
     out: PathBuf,
     id: Identity,
     token: String,
@@ -93,7 +89,6 @@ async fn push(
     Ok("sent")
 }
 
-/// The newest files (and folders) in the received folder, for the window's "Received" card.
 async fn received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<impl IntoResponse, Failure> {
     authorize(&ctx, &headers)?;
     let mut files: Vec<_> = std::fs::read_dir(&ctx.out).into_iter().flatten().flatten().filter_map(describe).collect();
@@ -102,10 +97,8 @@ async fn received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<imp
     Ok(json(json!({ "folder": ctx.out.display().to_string(), "files": newest })))
 }
 
-/// When a received file arrived, and what the window shows for it.
 fn describe(entry: std::fs::DirEntry) -> Option<(u64, serde_json::Value)> {
     let name = entry.file_name().to_string_lossy().into_owned();
-    // In-progress and hidden files (.part, .sent, ...) are not received yet.
     if name.starts_with('.') || name.ends_with(".part") {
         return None;
     }
@@ -114,7 +107,6 @@ fn describe(entry: std::fs::DirEntry) -> Option<(u64, serde_json::Value)> {
     Some((modified, json!({ "name": name, "size": meta.len(), "dir": meta.is_dir(), "modified": modified })))
 }
 
-/// Open the received folder, or one file in it (named in the body; it must be directly inside the folder).
 async fn open_received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: String) -> Result<&'static str, Failure> {
     authorize(&ctx, &headers)?;
     let name = body.trim();
@@ -135,7 +127,6 @@ async fn open_received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: St
     Ok("opened")
 }
 
-/// Hand a file or folder to the desktop (Explorer, Finder, xdg-open).
 fn open_path(path: &path::Path) -> std::io::Result<()> {
     use std::process::Command;
     #[cfg(windows)]
@@ -147,7 +138,6 @@ fn open_path(path: &path::Path) -> std::io::Result<()> {
     cmd.arg(path).spawn().map(|_| ())
 }
 
-/// Removes the staged copy when the send is over, however it ends.
 struct Staged(PathBuf);
 
 impl Drop for Staged {
@@ -182,7 +172,6 @@ async fn send(
     Ok("sent")
 }
 
-/// Serve on 127.0.0.1 and open the window.
 pub async fn run(dir: PathBuf, id: Identity, out: PathBuf, port: u16, open: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
@@ -203,7 +192,6 @@ pub async fn run(dir: PathBuf, id: Identity, out: PathBuf, port: u16, open: bool
     Ok(())
 }
 
-/// An app-style window where Edge or Chrome exist, else the default browser.
 fn launch(url: &str) {
     use std::process::Command;
     #[cfg(windows)]

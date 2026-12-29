@@ -33,7 +33,6 @@ object Native {
 
 class Device(val name: String, val addr: String, val fingerprint: String, val fromFile: Boolean)
 
-/** Config directory (identity, peers, devices.txt) in app-private storage. */
 fun configDir(context: Context): String = File(context.filesDir, "quicdrop").apply { mkdirs() }.path
 
 fun devices(context: Context): List<Device> =

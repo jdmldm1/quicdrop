@@ -14,13 +14,8 @@ import android.widget.TextView
 import androidx.core.content.IntentCompat
 import kotlin.concurrent.thread
 
-/**
- * Share-sheet target: pick a paired device and what was shared is sent to it. Files and folders go as
- * files; plain text goes to the other device's clipboard. With "Share goes straight to the default
- * device" on, there is nothing to pick.
- */
 class SendActivity : Activity() {
-    /** What was shared: what to call it, and how to send it to a device (blocking; returns "" or an error). */
+    /** `sendTo` blocks and returns "" or an error. */
     private class Shared(val what: String, val isEmpty: Boolean = false, val sendTo: (device: String) -> String)
 
     private lateinit var list: LinearLayout
@@ -46,8 +41,6 @@ class SendActivity : Activity() {
         val devices = devices(this).sortedByDescending { it.name == preferred }
         show(shared, devices, preferred)
 
-        // Picked by name in the share sheet ("Direct Share"), or "Share goes straight to the default device":
-        // either way there is nothing left to tap.
         val quick = Prefs.bool(this, Prefs.QUICK)
         val picked = Shortcuts.deviceOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
         val chosen = devices.firstOrNull { it.name == picked }
@@ -108,7 +101,6 @@ class SendActivity : Activity() {
         bar.progress = (done * 1000 / total).toInt()
     }
 
-    /** Send off the main thread, with a progress bar. */
     private fun send(shared: Shared, device: Device) {
         for (i in 0 until list.childCount) list.getChildAt(i).isEnabled = false
         if (Prefs.str(this, Prefs.DEFAULT).isEmpty()) Prefs.setStr(this, Prefs.DEFAULT, device.name)

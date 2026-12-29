@@ -1,9 +1,5 @@
-//! A small upload page: open it in any browser on the tailnet, drop files, they land in the
-//! receive folder. Only `PUT` uploads are accepted, so a web page on another site cannot
-//! submit to it (browsers refuse cross-origin `PUT` without a CORS preflight, which we never answer).
-//!
-//! Uploads need `Authorization: Bearer <token>` (the token from `qd link`) unless the page was
-//! started without one, and are refused when too big or when the disk is nearly full.
+//! Only `PUT` uploads are accepted: browsers refuse a cross-origin `PUT` without a CORS preflight, which we never
+//! answer, so another website cannot submit to this page.
 
 use crate::http::{bearer, header_str, internal, page, Failure, NO_STORE};
 use anyhow::Result;
@@ -32,18 +28,14 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-/// How the page is protected.
 #[derive(Clone)]
 pub struct Options {
     /// Required as a bearer token on uploads; `None` leaves the page open to the whole tailnet.
     pub token: Option<String>,
     /// Uploads from a Tailscale address (100.64.0.0/10) need no token: the tailnet already authenticated the device.
     pub tailnet: bool,
-    /// Largest single upload, in bytes.
     pub max_upload: u64,
-    /// Accept the signed-in user an SSO gateway passes along (see [`Sso`]).
     pub sso: Option<Sso>,
-    /// The Android app (`.apk`) offered for download next to the QR code, if the file exists.
     pub apk: Option<PathBuf>,
 }
 
@@ -54,7 +46,6 @@ pub struct Options {
 #[derive(Clone)]
 pub struct Sso {
     pub from: net::Cidr,
-    /// The group the user must be in, if any.
     pub group: Option<String>,
 }
 
@@ -63,7 +54,6 @@ struct Ctx {
     opts: Options,
     uploads: AtomicU64,
     log: Box<dyn Fn(String) + Send + Sync>,
-    /// The page with this device's name filled in.
     page: String,
 }
 
@@ -80,8 +70,7 @@ fn router(out: PathBuf, opts: Options, log: Box<dyn Fn(String) + Send + Sync>) -
         .with_state(ctx)
 }
 
-/// Serve the upload page on `addr` until an error. If the address is not available yet
-/// (for example the Tailscale interface is still coming up at boot) keep retrying.
+/// Retries while the address is not available yet (the Tailscale interface may still be coming up at boot).
 pub async fn serve(
     addr: SocketAddr,
     out: PathBuf,
@@ -111,8 +100,7 @@ pub async fn serve(
     Ok(())
 }
 
-/// A QR code (SVG) of this page's address, including the secret, for opening it on another device.
-/// Only handed to a caller that already has the secret, so the public page never contains it.
+/// Only for a caller that already has the secret, so the public page never contains it.
 async fn qr(
     State(ctx): State<Arc<Ctx>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -123,7 +111,6 @@ async fn qr(
     let host = forwarded.or_else(|| header_str(&headers, "host")).filter(|h| plain_host(h));
     let host = host.ok_or((StatusCode::BAD_REQUEST, "bad Host header".to_string()))?;
     let url = match (&who, &ctx.opts.token) {
-        // Behind the gateway the address alone is enough: the next device signs in there too.
         (Who::Sso(_), _) => format!("https://{host}/"),
         (_, Some(token)) => format!("http://{host}/#t={token}"),
         (_, None) => format!("http://{host}/"),
@@ -143,8 +130,7 @@ fn plain_host(host: &str) -> bool {
     host.len() <= 255 && host.chars().all(plain)
 }
 
-/// 204 if the caller may upload, 401 if not. The page asks before sending a file, because a server that
-/// refuses a large body early makes the browser report "connection lost" instead of "not allowed".
+/// The page asks before sending, because refusing a large body early makes the browser report "connection lost".
 async fn check(
     State(ctx): State<Arc<Ctx>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -154,8 +140,6 @@ async fn check(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The Android app, built and published by the deploy workflow. Same protection as everything else
-/// on the page (the secret, or the SSO gateway); 404 until an app has been built.
 async fn apk(
     State(ctx): State<Arc<Ctx>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -175,7 +159,6 @@ async fn apk(
     ))
 }
 
-/// Deletes the half-written file unless the upload finished (client gone, disk full, ...).
 struct Partial(Option<PathBuf>);
 
 impl Drop for Partial {
@@ -186,11 +169,8 @@ impl Drop for Partial {
     }
 }
 
-/// How a request proved it may upload.
 enum Who {
-    /// The page's secret, or no secret is configured.
     Open,
-    /// The SSO gateway vouched for this user.
     Sso(String),
 }
 
@@ -211,7 +191,6 @@ fn identify(opts: &Options, headers: &HeaderMap, peer: IpAddr) -> Option<Who> {
     bearer(headers).is_some_and(|sent| net::secret_eq(sent, token)).then_some(Who::Open)
 }
 
-/// The user the SSO gateway vouches for, if they are in the required group.
 fn signed_in_user(sso: &Sso, headers: &HeaderMap) -> Option<String> {
     let user = header_str(headers, "x-forwarded-user")?;
     let groups = header_str(headers, "x-forwarded-groups").unwrap_or("");
@@ -237,7 +216,6 @@ fn disk_full(e: anyhow::Error) -> Failure {
     (StatusCode::INSUFFICIENT_STORAGE, e.to_string())
 }
 
-/// Re-check free space this often while a body of unknown length streams in.
 const RECHECK: u64 = 256 << 20;
 
 async fn upload(
@@ -264,7 +242,6 @@ async fn upload(
     let mut bytes = body.into_data_stream();
     while let Some(chunk) = bytes.next().await {
         let chunk = chunk.map_err(|e| {
-            // The browser closed the connection (or the network dropped it) part-way: say so, with how far it got.
             let expected = declared.map_or("?".into(), |d| d.to_string());
             (ctx.log)(format!("upload of {name} from {peer} ended after {total} of {expected} bytes: {e}"));
             internal(e)
@@ -491,8 +468,6 @@ mod tests {
         }
     }
 
-    // ---- SSO gateway
-
     fn sso_app(group: Option<&str>, token: Option<&str>) -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
         let sso = Sso { from: "10.244.0.0/16".parse().unwrap(), group: group.map(String::from) };
@@ -551,7 +526,6 @@ mod tests {
             assert_eq!(put_from(&app, tailnet_peer, &forged).await, StatusCode::UNAUTHORIZED, "{tailnet_peer:?}");
         }
         assert!(!dir.path().join("f.txt").exists());
-        // Direct clients still work the old way, with the secret.
         let bearer = format!("Bearer {TOKEN}");
         assert_eq!(put_from(&app, [100, 74, 16, 89], &[("authorization", &bearer)]).await, StatusCode::OK);
     }

@@ -68,21 +68,16 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- helpers
-
-/// "a, b, c" for everyone currently paired.
 fn paired(dir: &Path, id: &Identity) -> Result<String> {
     let peers = Peers::load(dir, &id.fingerprint)?;
     let names: Vec<_> = peers.all().into_iter().map(|(name, _)| name).collect();
     Ok(if names.is_empty() { "(nobody yet)".into() } else { names.join(", ") })
 }
 
-/// The address other devices should use for this one: Tailscale if present, else the LAN address.
 fn default_host() -> Option<String> {
     net::local_addrs().into_iter().next()
 }
 
-/// Print `text` as a QR code the terminal can show (inverted, for the usual dark terminal).
 fn print_qr(text: &str) {
     use qrcode::{render::unicode::Dense1x2, QrCode};
     match QrCode::new(text.as_bytes()) {
@@ -94,7 +89,6 @@ fn print_qr(text: &str) {
     }
 }
 
-/// For the "Send to" menu: keep the console window long enough to read the result.
 fn pause_window(ok: bool) {
     if ok {
         std::thread::sleep(Duration::from_secs(3));
@@ -103,8 +97,6 @@ fn pause_window(ok: bool) {
         let _ = std::io::stdin().read_line(&mut String::new());
     }
 }
-
-// ---------------------------------------------------------------- pairing and devices
 
 fn status(dir: &Path, id: &Identity) -> Result<()> {
     println!("device       {}", net::device_name());
@@ -127,7 +119,6 @@ fn status(dir: &Path, id: &Identity) -> Result<()> {
     Ok(())
 }
 
-/// `qd pair <code>`: pair with the device that showed the code.
 async fn join(dir: &Path, id: &Identity, code: &str) -> Result<()> {
     let offer = pair::Offer::parse(code)?;
     let name = pair::join(id, dir, &offer, &net::device_name()).await?;
@@ -136,7 +127,6 @@ async fn join(dir: &Path, id: &Identity, code: &str) -> Result<()> {
     Ok(())
 }
 
-/// `qd pair`: show a code and wait for another device to use it.
 async fn wait_for_pairing(dir: &Path, id: &Identity, addr: Option<String>, minutes: u64) -> Result<()> {
     let addr =
         addr.or_else(default_host).context("cannot find this device's network address; pass --addr <ip or name>")?;
@@ -155,8 +145,6 @@ async fn wait_for_pairing(dir: &Path, id: &Identity, addr: Option<String>, minut
     Ok(())
 }
 
-/// Right after pairing, swap device lists so the new device learns the rest of the mesh at once
-/// (and the mesh learns about it as the other devices' next sync reaches this one).
 async fn share_list(dir: &Path, id: &Identity) {
     match mesh::sync_once(id, dir, &|line| println!("{line}")).await {
         Ok(round) => println!(
@@ -206,7 +194,6 @@ fn devices(cmd: DevicesCmd, dir: &Path, id: &Identity) -> Result<()> {
     Ok(())
 }
 
-/// One device-list sync round, now.
 async fn sync(dir: &Path, id: &Identity) -> Result<()> {
     let before = Peers::load(dir, &id.fingerprint)?.trust_map();
     let round = mesh::sync_once(id, dir, &|line| println!("{line}")).await?;
@@ -221,8 +208,6 @@ async fn sync(dir: &Path, id: &Identity) -> Result<()> {
     println!("reached {} of {} paired device(s); paired with: {}", round.reached, round.total, paired(dir, id)?);
     Ok(())
 }
-
-// ---------------------------------------------------------------- sending and links
 
 async fn send(dir: &Path, peer: &str, files: &[PathBuf], addr: Option<String>, parallel: usize) -> Result<()> {
     let node = quicdrop_api::Node::open(dir)?;
@@ -239,7 +224,6 @@ async fn send(dir: &Path, peer: &str, files: &[PathBuf], addr: Option<String>, p
     Ok(())
 }
 
-/// The upload page's address, with its secret.
 fn link(dir: &Path, host: Option<String>) -> Result<()> {
     let token = net::web_token(dir)?;
     let host =
@@ -250,7 +234,6 @@ fn link(dir: &Path, host: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// A one-off download link for `file`.
 async fn share(file: PathBuf, host: Option<String>, port: u16, minutes: u64, times: i64) -> Result<()> {
     let share = share::Share::new(file, times)?;
     let host = host
@@ -268,8 +251,6 @@ async fn share(file: PathBuf, host: Option<String>, port: u16, minutes: u64, tim
     })
     .await
 }
-
-// ---------------------------------------------------------------- relay
 
 async fn relay(cmd: RelayCmd, dir: &Path) -> Result<()> {
     match cmd {

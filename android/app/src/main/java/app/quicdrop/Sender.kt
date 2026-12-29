@@ -11,7 +11,6 @@ import java.io.File
  * Both calls block (use a background thread) and return "" or the error.
  */
 object Sender {
-    /** Send each file to the device. */
     fun send(context: Context, device: String, uris: List<Uri>, progress: (String) -> Unit = {}): String {
         val staging = emptyStaging(context)
         for ((sent, uri) in uris.withIndex()) {
@@ -30,7 +29,6 @@ object Sender {
         return ""
     }
 
-    /** Send a whole folder (the structure is kept). */
     fun sendTree(context: Context, device: String, tree: Uri, progress: (String) -> Unit = {}): String {
         val root = DocumentFile.fromTreeUri(context, tree) ?: return "Cannot open that folder"
         val name = safeFileName(root.name.orEmpty(), "folder")
@@ -70,11 +68,9 @@ object Sender {
     }
 }
 
-/** Copy what `uri` points at into `file`; throws if it cannot be read. */
 fun Context.copyToFile(uri: Uri, file: File) {
     contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
 }
 
-/** `raw` without the characters a file name cannot have, or `fallback` if nothing is left. */
 fun safeFileName(raw: String, fallback: String): String =
     raw.filter { it >= ' ' && it !in "<>:\"|?*/\\" }.trim().trim('.').ifEmpty { fallback }

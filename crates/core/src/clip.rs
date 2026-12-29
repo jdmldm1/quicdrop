@@ -1,6 +1,4 @@
-//! Pushing a piece of text (the clipboard) to a paired device, over its own protocol so it never
-//! mixes with file transfers. The receiving side reports it through the normal log as
-//! `clipboard <who> <json string>`; [`parse_log`] takes that apart again.
+//! Received text is reported through the log as `clipboard <who> <json string>`; [`parse_log`] reads it back.
 
 use crate::{
     connect::connect_peer,
@@ -10,7 +8,6 @@ use crate::{
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
-/// Longest text accepted (1 MiB): a clipboard, not a file.
 pub const MAX_TEXT: usize = 1 << 20;
 
 #[derive(Serialize, Deserialize)]
@@ -23,7 +20,6 @@ struct Ack {
     ok: bool,
 }
 
-/// Send `text` to `peer`, trying each of its addresses.
 pub async fn push(id: &Identity, peer: &Peer, text: &str) -> Result<()> {
     ensure!(text.len() <= MAX_TEXT, "the text is over 1 MiB; send it as a file instead");
     let conn = connect_peer(id, peer, None, &[ALPN_CLIP]).await?;
@@ -36,7 +32,6 @@ pub async fn push(id: &Identity, peer: &Peer, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Receive one pushed text from an already-authenticated connection.
 pub(crate) async fn serve_conn(conn: quinn::Connection) -> Result<String> {
     let (mut tx, mut rx) = conn.accept_bi().await?;
     let push: Push = read_msg_max(&mut rx, MAX_TEXT + 1024).await?;
@@ -50,7 +45,6 @@ pub(crate) fn log_line(who: &str, text: &str) -> String {
     format!("clipboard {who} {}", serde_json::to_string(text).unwrap_or_default())
 }
 
-/// `(who, text)` if `line` is a clipboard log line.
 pub fn parse_log(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("clipboard ")?;
     let (who, json) = rest.split_once(' ')?;

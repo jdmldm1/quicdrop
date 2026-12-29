@@ -13,10 +13,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import kotlin.concurrent.thread
 
-/**
- * The browser upload page: open http://<this device>:4456/#t=<secret> in any browser on the same
- * network and drop files; they land in Downloads/QuicDrop. Only PUT with the secret is accepted.
- */
+/** Only PUT with the secret from the link is accepted. */
 class UploadServer(private val context: Context) {
     private class Request(val method: String, val path: String, val headers: Map<String, String>, val body: InputStream)
     private class Reply(val status: String, val body: String, val type: String = "text/plain; charset=utf-8")
@@ -100,7 +97,6 @@ class UploadServer(private val context: Context) {
 
     private fun page() = context.resources.openRawResource(R.raw.upload_page).use { it.readBytes().decodeToString() }
 
-    /** Null if the browser hung up or did not speak HTTP. */
     private fun readRequest(input: InputStream): Request? {
         val parts = readLine(input)?.split(' ') ?: return null
         if (parts.size < 2) return null
@@ -143,7 +139,6 @@ class UploadServer(private val context: Context) {
         private const val PORT = 4456
         private const val MAX = 4L shl 30
 
-        /** The page's secret, created on first use. */
         private fun token(context: Context): String {
             val have = Prefs.str(context, Prefs.WEB_TOKEN)
             if (have.length >= 32) return have

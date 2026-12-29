@@ -4,20 +4,18 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 
-/** Small persistent settings. */
 object Prefs {
-    const val BOOT = "boot"            // start the receiver when the device boots
-    const val QUICK = "quick"          // Share -> QuicDrop sends straight to the default device
-    const val DEFAULT = "default"      // name of the default device
-    const val WATCH = "watch"          // auto-send new pictures from WATCH_PATH to the default device
+    const val BOOT = "boot"
+    const val QUICK = "quick"
+    const val DEFAULT = "default"
+    const val WATCH = "watch"
     const val WATCH_PATH = "watch_path"
-    const val WATCH_SINCE = "watch_since"         // pictures up to this time (Unix seconds) are dealt with
-    const val WEB = "web"              // serve the browser upload page (TCP 4456) while receiving
+    const val WATCH_SINCE = "watch_since"  // Unix seconds
+    const val WEB = "web"
     const val WEB_TOKEN = "web_token"
     const val NAME = "name"
-    const val UPDATE_CHECKED = "update_checked"   // when a newer app was last looked for (Unix milliseconds)
+    const val UPDATE_CHECKED = "update_checked"  // Unix milliseconds
 
-    /** Where [WATCH] looks unless told otherwise. */
     const val SCREENSHOTS = "Pictures/Screenshots"
 
     private fun sp(c: Context) = c.getSharedPreferences("quicdrop", Context.MODE_PRIVATE)
@@ -31,7 +29,6 @@ object Prefs {
     fun watchPath(c: Context) = str(c, WATCH_PATH, SCREENSHOTS)
 }
 
-/** The name other devices see: what the user chose, else the phone's own name, in plain characters. */
 fun ownName(c: Context): String {
     val chosen = Prefs.str(c, Prefs.NAME)
     return plainName(chosen.ifEmpty { Settings.Global.getString(c.contentResolver, "device_name") ?: Build.MODEL })

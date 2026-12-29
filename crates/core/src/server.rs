@@ -1,11 +1,9 @@
-//! The receiver: accepts connections from paired devices and hands each to the protocol it asked for.
-//! While it runs it also keeps the device list in sync, this device findable, and its relay informed.
-
 use crate::{app, clip, discover, mesh, peers, relay, tls, tls::Trust, transfer, Identity, Peers};
 use crate::{ALPN_APP, ALPN_CLIP, ALPN_MESH};
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, EndpointConfig, Incoming, TokioRuntime};
 use std::{
+    io::ErrorKind,
     net::{SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -15,20 +13,14 @@ use tokio::task::JoinSet;
 
 pub type Log = Arc<dyn Fn(String) + Send + Sync>;
 
-/// What every connection handler needs.
 pub(crate) struct Ctx {
-    /// This device's config folder.
     pub dir: PathBuf,
-    /// This device's fingerprint.
     pub own: String,
-    /// Where received files go.
     pub out: PathBuf,
     pub trust: Trust,
     pub log: Log,
 }
 
-/// Receive from paired devices into `out` until the endpoint closes. The device list in `dir` is re-read
-/// while running, so pairing or removing a device takes effect without a restart.
 pub async fn serve(
     id: &Identity,
     dir: &Path,
@@ -40,7 +32,7 @@ pub async fn serve(
     let trust: Trust = Arc::new(RwLock::new(Peers::load(dir, &own)?.trust_map()));
     let log: Log = Arc::new(log);
 
-    let socket = UdpSocket::bind(bind).with_context(|| format!("cannot listen on {bind}"))?;
+    let socket = bind_when_free(bind).await.with_context(|| format!("cannot listen on {bind}"))?;
     // The relay keepalive must leave from the receiver's own port, so it shares the socket.
     let relay_socket = socket.try_clone()?;
     let config = tls::server_config(id, trust.clone())?;
@@ -60,7 +52,17 @@ pub async fn serve(
     accept(endpoint, ctx).await
 }
 
-/// The accept loop of [`serve`].
+/// A receiver that was just stopped lets go of its port a moment later, so a restart waits up to 3 seconds for it.
+async fn bind_when_free(addr: SocketAddr) -> std::io::Result<UdpSocket> {
+    for _ in 0..30 {
+        match UdpSocket::bind(addr) {
+            Err(e) if e.kind() == ErrorKind::AddrInUse => tokio::time::sleep(Duration::from_millis(100)).await,
+            result => return result,
+        }
+    }
+    UdpSocket::bind(addr)
+}
+
 pub(crate) async fn accept(endpoint: Endpoint, ctx: Arc<Ctx>) -> Result<()> {
     tokio::fs::create_dir_all(&ctx.out).await?;
     let paired = ctx.trust.read().unwrap().len();
@@ -71,7 +73,6 @@ pub(crate) async fn accept(endpoint: Endpoint, ctx: Arc<Ctx>) -> Result<()> {
     Ok(())
 }
 
-/// Every 2 seconds, apply changes to the device list to new connections.
 async fn reload_peers(ctx: Arc<Ctx>) {
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     loop {
@@ -114,7 +115,6 @@ async fn handle(incoming: Incoming, ctx: Arc<Ctx>) {
     }
 }
 
-/// One stream per file, several at once.
 async fn receive_files(conn: Connection, who: String, ctx: &Arc<Ctx>) {
     let version = tls::protocol_version(&conn);
     (ctx.log)(format!("{who} connected (protocol v{version})"));
@@ -135,12 +135,19 @@ mod tests {
     use crate::testing::{device, free_addr};
 
     #[tokio::test]
-    async fn stopping_the_receiver_frees_its_port_for_the_next_one() {
+    async fn the_receiver_can_be_restarted_at_once_on_the_same_port() {
         let (hub, addr) = (device(), free_addr());
-        let server = hub.serve(addr, |_| {}).await;
-        assert!(UdpSocket::bind(addr).is_err(), "the receiver holds the port");
-        server.abort();
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        UdpSocket::bind(addr).expect("the port is free again");
+        let (started, mut listening) = tokio::sync::mpsc::unbounded_channel();
+        let log = move |line: String| {
+            if line.starts_with("listening") {
+                let _ = started.send(());
+            }
+        };
+        let first = hub.serve(addr, log.clone()).await;
+        listening.recv().await.unwrap();
+        first.abort();
+        let _second = hub.serve(addr, log).await;
+        let restarted = tokio::time::timeout(Duration::from_secs(10), listening.recv()).await;
+        assert_eq!(restarted, Ok(Some(())), "the port was never released");
     }
 }

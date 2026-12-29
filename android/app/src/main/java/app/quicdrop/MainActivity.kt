@@ -30,7 +30,6 @@ import com.google.zxing.qrcode.QRCodeWriter
 import java.io.File
 import kotlin.concurrent.thread
 
-/** The app's one screen: a card for each thing it can do. */
 class MainActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var nameText: TextView
@@ -44,9 +43,8 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var pairDialog: AlertDialog? = null
     private var checkingForUpdate = false
-    private var wasRunning: Boolean? = null   // what the button and pill show now; null = not drawn yet
+    private var wasRunning: Boolean? = null   // null = not drawn yet
 
-    /** Every second while the screen is visible. */
     private val refresh = object : Runnable {
         override fun run() {
             log.text = Status.text().ifEmpty { "(nothing yet)" }
@@ -77,7 +75,6 @@ class MainActivity : Activity() {
         )
         show(page, header)
         showDevices()
-        // A pairing link can also arrive by tapping a quicdrop:// link.
         intent?.data?.let { if (it.scheme == "quicdrop") joinWith(it.toString()) }
     }
 
@@ -96,8 +93,6 @@ class MainActivity : Activity() {
         handler.removeCallbacks(refresh)
         super.onPause()
     }
-
-    // ---------------------------------------------------------------- the page
 
     private fun show(page: LinearLayout, header: View) {
         val scroll = ScrollView(this).apply { clipToPadding = false; addView(page) }
@@ -118,7 +113,6 @@ class MainActivity : Activity() {
         scroll.requestApplyInsets()   // so the header clears the status bar from the first frame
     }
 
-    /** The icon's gradient, the icon, this device's name, and whether the receiver is on. */
     private fun header(): View {
         val icon = ImageView(this).apply {
             setImageResource(R.mipmap.ic_launcher)
@@ -244,8 +238,6 @@ class MainActivity : Activity() {
         statusPill.addView(if (running) ui.pill("Receiving", 0xFF4ADE80) else ui.pill("Not receiving", 0xFFCBD5E1))
     }
 
-    // ---------------------------------------------------------------- pairing
-
     private fun scan() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
             return toast("This device has no camera: use \"Paste a pairing link\"")
@@ -275,7 +267,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Show a QR code another device can scan, and wait for it to join. */
     private fun showMyCode() {
         val link = Native.pairStart(configDir(this))
         if (link.startsWith("error")) return toast(link)
@@ -305,9 +296,6 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------------------------------------------------------------- the upload page
-
-    /** The upload page's address, or null (and a hint) if the page is off. */
     private fun uploadLink(): String? {
         if (Prefs.bool(this, Prefs.WEB)) return UploadServer.link(this)
         toast("Turn on the browser upload page first")
@@ -324,7 +312,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Hand the upload page link to the share sheet (messages, mail, nearby devices...). */
     private fun shareUploadLink() {
         val link = uploadLink() ?: return
         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
@@ -332,8 +319,6 @@ class MainActivity : Activity() {
             .putExtra(Intent.EXTRA_TEXT, link)
         startActivity(Intent.createChooser(send, "Share the upload page link"))
     }
-
-    // ---------------------------------------------------------------- devices
 
     private fun showDevices() {
         deviceList.removeAllViews()
@@ -393,7 +378,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Keep a private copy of devices.txt and point the core at it (it is re-read live). */
     private fun importDevices(uri: Uri) {
         val copy = File(configDir(this), "devices.txt")
         copyToFile(uri, copy)
@@ -402,9 +386,6 @@ class MainActivity : Activity() {
         showDevices()
     }
 
-    // ---------------------------------------------------------------- settings
-
-    /** A switch for the on/off setting `key`. */
     private fun setting(label: String, key: String, changed: (Boolean) -> Unit = {}) =
         ui.toggle(label, Prefs.bool(this, key)) { on ->
             Prefs.setBool(this, key, on)
@@ -463,8 +444,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------------------------------------------------------------- sending
-
     private fun sendClipboard() {
         val device = Prefs.str(this, Prefs.DEFAULT)
         if (device.isEmpty()) return toast("Pick a default device (★) first")
@@ -519,9 +498,6 @@ class MainActivity : Activity() {
         startActivity(Intent(this, SendActivity::class.java).putExtra(SendActivity.EXTRA_TREE, tree.toString()))
     }
 
-    // ---------------------------------------------------------------- app update
-
-    /** Ask the paired devices for a newer app. Quietly, at most every few hours, unless the button was pressed. */
     private fun checkForUpdate(manual: Boolean) {
         if (checkingForUpdate) return
         if (!manual) {
@@ -554,9 +530,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------------------------------------------------------------- small helpers
-
-    /** A dialog with `views` one above the other; add buttons and show it. */
     private fun dialog(title: String, vararg views: View): AlertDialog.Builder {
         val content = ui.column(*views).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) }
         return AlertDialog.Builder(this).setTitle(title).setView(content)
@@ -570,7 +543,6 @@ class MainActivity : Activity() {
         return ImageView(this).apply { setImageBitmap(image) }
     }
 
-    /** Run `work` (which may block) off the main thread, then `done` with its result back on it. */
     private fun <T> inBackground(work: () -> T, done: (T) -> Unit) {
         thread {
             val result = work()
@@ -588,12 +560,10 @@ class MainActivity : Activity() {
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     private companion object {
-        // Requests to other screens.
         const val PICK_SEND = 1
         const val PICK_DEVICES = 2
         const val PICK_FOLDER = 3
 
-        // Permission requests.
         const val ASK_MEDIA = 1
 
         const val UPDATE_INTERVAL_MS = 6 * 3600_000L

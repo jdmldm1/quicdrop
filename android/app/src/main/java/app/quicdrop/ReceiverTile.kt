@@ -5,7 +5,6 @@ import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
-/** A Quick Settings tile that turns the receiver on and off. */
 class ReceiverTile : TileService() {
     override fun onStartListening() = update()
 

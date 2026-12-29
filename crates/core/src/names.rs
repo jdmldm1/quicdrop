@@ -1,5 +1,3 @@
-//! Turning untrusted file names from other devices into names that are safe to create on any OS.
-
 use anyhow::{ensure, Result};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +20,6 @@ fn clean_component(raw: &str) -> Result<String> {
     Ok(if reserved { format!("_{name}") } else { name.to_string() })
 }
 
-/// Reduce an untrusted name to a plain file name: directories are dropped, odd characters replaced.
 pub fn sanitize(name: &str) -> Result<String> {
     clean_component(name.rsplit(['/', '\\']).next().unwrap_or(""))
 }
@@ -36,7 +33,6 @@ pub fn sanitize_path(rel: &str) -> Result<Vec<String>> {
     parts.into_iter().map(clean_component).collect()
 }
 
-/// `dir/name`, or `dir/stem (1).ext`, `dir/stem (2).ext`... if it already exists.
 pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let path = Path::new(name);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);

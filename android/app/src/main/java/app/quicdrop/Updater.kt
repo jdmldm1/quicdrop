@@ -12,18 +12,13 @@ import android.provider.Settings
 import androidx.core.content.IntentCompat
 import java.io.File
 
-/**
- * Updating the app from a paired device. The computers publish the newest build (the deploy workflow does
- * that), and any paired device can fetch it over the same pinned connection files travel on. Nothing is
- * installed without a tap: [check] only downloads; [install] hands the file to Android's installer.
- */
+/** Nothing is installed without a tap: [check] only downloads; [install] hands the file to Android's installer. */
 object Updater {
     class Found(val version: Long, val from: String, val file: File)
 
     fun currentVersion(context: Context): Long =
         context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
 
-    /** Ask each paired device for something newer than what is installed. Blocking. Returns what was found, or why not. */
     fun check(context: Context, progress: (String) -> Unit = {}): Pair<Found?, String> {
         val devices = devices(context)
         if (devices.isEmpty()) return null to "No paired devices yet."
@@ -63,10 +58,6 @@ object Updater {
         false
     }
 
-    /**
-     * Hand the downloaded app to Android's installer (it asks for confirmation, and the first time for
-     * permission to install apps). Returns what to tell the user.
-     */
     fun install(context: Context, apk: File): String {
         if (!context.packageManager.canRequestPackageInstalls()) {
             val self = Uri.parse("package:${context.packageName}")
@@ -100,7 +91,6 @@ object Updater {
     }
 }
 
-/** Android's answer to an install: usually "needs the user to confirm", which is shown; a failure is logged. */
 class InstallResult : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)) {

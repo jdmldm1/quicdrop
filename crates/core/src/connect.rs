@@ -1,17 +1,12 @@
-//! Connecting to a paired device, over whichever of its addresses answers first.
-
 use crate::{net, tls, Identity, Peer, DEFAULT_PORT};
 use anyhow::{anyhow, ensure, Context, Result};
 use quinn::{Connection, Endpoint};
 use std::{future::Future, net::SocketAddr, time::Duration};
 use tokio::{task::JoinSet, time::timeout};
 
-/// Protocols to offer, such as [`crate::ALPNS`].
 pub type Alpns = &'static [&'static [u8]];
 
-/// How long to wait for one address before also trying the next one.
 const STAGGER: Duration = Duration::from_millis(400);
-/// How long one address gets to answer.
 const ATTEMPT: Duration = Duration::from_secs(8);
 
 /// Open a connection to `addr`; fails unless it presents `fingerprint`.
@@ -22,19 +17,14 @@ pub(crate) async fn dial(id: &Identity, fingerprint: &str, addr: SocketAddr, alp
     Ok(endpoint.connect(addr, "quickdrop")?.await?)
 }
 
-/// [`dial`] a paired device's receiver.
 pub async fn connect(id: &Identity, fingerprint: &str, addr: SocketAddr, alpns: Alpns) -> Result<Connection> {
     dial(id, fingerprint, addr, alpns)
         .await
         .context("connecting (is the peer running `qd recv`, and paired with this device?)")
 }
 
-/// Connect to a paired device, trying each of its addresses (or just `addr`, if given).
-///
-/// A device that moves between networks (home wifi, a phone's hotspot, a tailnet) leaves old addresses
-/// behind, and each of those takes a whole timeout to give up on. So the addresses are not tried one after
-/// the other: the best one starts at once, the next a moment later, and so on, and whichever connects first
-/// wins (the others are dropped). A good address is never slowed down; a dead one costs nothing.
+/// Devices that move between networks leave dead addresses behind, each a whole timeout to give up on, so attempts
+/// start a moment apart and the first to connect wins.
 pub async fn connect_peer(id: &Identity, peer: &Peer, addr: Option<&str>, alpns: Alpns) -> Result<Connection> {
     let addrs = addr.map_or_else(|| peer.addresses_live(), |a| vec![a.to_string()]);
     ensure!(!addrs.is_empty(), "no address known for this device; pass one explicitly");
@@ -45,7 +35,6 @@ pub async fn connect_peer(id: &Identity, peer: &Peer, addr: Option<&str>, alpns:
     .await
 }
 
-/// Start `attempt` for each address, `stagger` apart, and return the first success; if all fail, the last error.
 async fn race<T, F, Fut>(addrs: Vec<String>, stagger: Duration, attempt: F) -> Result<T>
 where
     T: Send + 'static,
