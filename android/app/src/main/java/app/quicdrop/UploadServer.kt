@@ -24,6 +24,7 @@ class UploadServer(private val context: Context) {
     fun start() {
         if (server != null) return
         val socket = try {
+            // nosemgrep: kotlin.lang.security.unencrypted-socket.unencrypted-socket -- LAN upload page for browsers, which cannot trust a self-signed cert; uploads need the link's secret
             ServerSocket(PORT)
         } catch (e: Exception) {
             return Status.add("upload page: cannot listen on $PORT: ${e.message}")

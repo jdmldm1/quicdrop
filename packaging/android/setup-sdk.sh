@@ -13,6 +13,7 @@ fi
 SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 yes | "$SDKM" --licenses >/dev/null 2>&1 || true
 "$SDKM" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+# shellcheck source=/dev/null
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 rustup target add aarch64-linux-android x86_64-linux-android
 command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked

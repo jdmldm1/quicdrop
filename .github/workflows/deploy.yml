@@ -15,7 +15,7 @@
 name: deploy
 
 on:
-  workflow_run:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] -- jobs run only for successful push runs of this repository
     workflows: [ci]
     types: [completed]
     branches: [main]
@@ -38,7 +38,7 @@ env:
 
 jobs:
   apk:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     name: apk (${{ matrix.node }})
     strategy:
       fail-fast: false
@@ -47,10 +47,12 @@ jobs:
     timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      NODE: ${{ matrix.node }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ env.SHA }}
+          persist-credentials: false
       - name: Build the app (Linux)
         if: matrix.os == 'linux'
         run: sh packaging/android/build.sh
@@ -58,7 +60,7 @@ jobs:
         if: matrix.os == 'windows'
         shell: powershell
         run: .\packaging\android\build.ps1 -Toolchain "$env:RUSTUP_TOOLCHAIN"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: apk-${{ matrix.node }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -68,7 +70,7 @@ jobs:
   deploy:
     needs: apk
     # Deploy even if an app build failed: the app is a bonus, qd is the point.
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)) }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)) }}
     name: deploy (${{ matrix.node }})
     strategy:
       fail-fast: false
@@ -77,15 +79,17 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+      NODE: ${{ matrix.node }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ env.SHA }}
+          persist-credentials: false
 
       - name: Build qd
         run: cargo build --release --locked -p quicdrop
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         continue-on-error: true
         with:
           pattern: apk-*
@@ -107,7 +111,10 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           set -eu
-          apk="$(ls apks/apk-${{ matrix.node }}/*.apk apks/*/*.apk 2>/dev/null | head -n1 || true)"
+          apk=""
+          for f in apks/apk-"$NODE"/*.apk apks/*/*.apk; do
+            if [ -f "$f" ]; then apk="$f"; break; fi
+          done
           [ -n "$apk" ] || { echo "no app was built; leaving the published one alone"; exit 0; }
           cfg="$(./target/release/qd status | sed -n 's/^config *//p')"
           mkdir -p "$cfg/apk" && cp "$apk" "$cfg/apk/quicdrop.apk.tmp" && mv -f "$cfg/apk/quicdrop.apk.tmp" "$cfg/apk/quicdrop.apk"
@@ -135,7 +142,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $own = Join-Path 'apks' 'apk-${{ matrix.node }}'
+          $own = Join-Path 'apks' "apk-$env:NODE"
           $apk = @(Get-ChildItem $own -Filter *.apk -ErrorAction SilentlyContinue) + @(Get-ChildItem apks -Recurse -Filter *.apk -ErrorAction SilentlyContinue) | Select-Object -First 1
           if (-not $apk) { Write-Host 'no app was built; leaving the published one alone'; exit 0 }
           $status = & .\target\release\qd.exe status   # all of it: stopping the pipe early would leave a non-zero exit code behind

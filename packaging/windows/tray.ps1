@@ -41,7 +41,7 @@ function Start-Qd([string[]]$QdArgs, [string]$What) {
     [void]$running.Add(@{ Proc = $p; What = $What })
 }
 
-function Build-Menu {
+function Update-Menu {
     $menu.Items.Clear()
     $devices = @(Get-Devices)
     $sendFiles = New-Object System.Windows.Forms.ToolStripMenuItem 'Send files to'
@@ -74,8 +74,8 @@ function Build-Menu {
     $quit = $menu.Items.Add('Exit')
     $quit.add_Click({ $tray.Visible = $false; [System.Windows.Forms.Application]::Exit() })
 }
-$menu.add_Opening({ Build-Menu })
-Build-Menu
+$menu.add_Opening({ Update-Menu })
+Update-Menu
 $tray.add_DoubleClick({ Start-Qd @('ui') 'window' })
 
 # Tell the person when something arrives: a balloon, and clicking it opens the file (or the folder, for several).

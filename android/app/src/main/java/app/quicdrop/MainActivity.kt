@@ -495,7 +495,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             // Not every provider offers a lasting permission; the one we have lasts long enough to send.
         }
-        startActivity(Intent(this, SendActivity::class.java).putExtra(SendActivity.EXTRA_TREE, tree.toString()))
+        SendActivity.sendFolder(this, tree)
     }
 
     private fun checkForUpdate(manual: Boolean) {

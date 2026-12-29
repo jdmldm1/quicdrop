@@ -24,12 +24,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+}
+
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
 dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") // camera scanner for pairing codes
-    implementation("com.google.zxing:core:3.5.3")                  // draws the QR codes
-    implementation("androidx.appcompat:appcompat:1.7.0")           // the scanner's theme
-    implementation("androidx.documentfile:documentfile:1.0.1")      // reading a chosen folder
+    implementation("com.google.zxing:core:3.6.0")                  // draws the QR codes
+    implementation("androidx.appcompat:appcompat:1.8.0")           // the scanner's theme
+    implementation("androidx.documentfile:documentfile:1.1.0")      // reading a chosen folder
+    testImplementation("junit:junit:4.13.2")
 }

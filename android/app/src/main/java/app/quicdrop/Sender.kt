@@ -14,7 +14,7 @@ object Sender {
     fun send(context: Context, device: String, uris: List<Uri>, progress: (String) -> Unit = {}): String {
         val staging = emptyStaging(context)
         for ((sent, uri) in uris.withIndex()) {
-            val name = displayName(context, uri)
+            val name = safeFileName(displayName(context, uri), "file")
             progress("Sending $name ($sent/${uris.size} done)…")
             val file = File(staging, name)
             try {
@@ -71,6 +71,8 @@ object Sender {
 fun Context.copyToFile(uri: Uri, file: File) {
     contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
 }
+
+fun isShareable(scheme: String?) = scheme == "content"
 
 fun safeFileName(raw: String, fallback: String): String =
     raw.filter { it >= ' ' && it !in "<>:\"|?*/\\" }.trim().trim('.').ifEmpty { fallback }

@@ -20,6 +20,7 @@
         android:label="QuicDrop"
         android:theme="@style/Theme.QuicDrop">
 
+        <!-- nosemgrep: java.android.security.exported_activity.exported_activity (reason: launcher and share target must be exported; neither takes privileged extras) -->
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -37,6 +38,7 @@
         </activity>
 
         <!-- The share sheet entry: "QuicDrop" appears next to Bluetooth, Nearby Share, etc. -->
+        <!-- nosemgrep: java.android.security.exported_activity.exported_activity (reason: system share-sheet target; only content: URIs are read) -->
         <activity
             android:name=".SendActivity"
             android:exported="true"
