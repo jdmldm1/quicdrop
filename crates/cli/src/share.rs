@@ -2,11 +2,12 @@
 //! random secret, works for a limited number of downloads and minutes, and then the page is gone.
 //! It is plain HTTP on your local network: share it only with people on that network.
 
+use crate::http::{url_host, NO_STORE};
 use anyhow::{bail, Context, Result};
 use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
@@ -14,7 +15,10 @@ use axum::{
 use quicdrop_core::net;
 use std::{
     path::PathBuf,
-    sync::{atomic::{AtomicI64, Ordering}, Arc},
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use tokio::{io::AsyncReadExt, sync::Notify};
@@ -29,7 +33,8 @@ pub struct Share {
 
 /// Percent-encode everything but unreserved characters (for URLs and `filename*`).
 fn encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+    s.bytes().map(|b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 impl Share {
@@ -39,20 +44,28 @@ impl Share {
             bail!("{} is a folder: share one file, or zip the folder first", path.display());
         }
         let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
-        Ok(Arc::new(Self { path, name, token: net::random_hex(16)?, left: AtomicI64::new(times.max(1)), done: Notify::new() }))
+        Ok(Arc::new(Self {
+            path,
+            name,
+            token: net::random_hex(16)?,
+            left: AtomicI64::new(times.max(1)),
+            done: Notify::new(),
+        }))
     }
 
     pub fn url(&self, host: &str, port: u16) -> String {
-        let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_string() };
-        format!("http://{host}:{port}/d/{}/{}", self.token, encode(&self.name))
+        format!("http://{}:{port}/d/{}/{}", url_host(host), self.token, encode(&self.name))
     }
 
-    pub fn router(self: &Arc<Self>) -> Router {
+    fn router(self: &Arc<Self>) -> Router {
         Router::new().route("/d/{token}/{name}", get(download)).with_state(self.clone())
     }
 }
 
-async fn download(State(share): State<Arc<Share>>, Path((token, _name)): Path<(String, String)>) -> Result<Response, (StatusCode, &'static str)> {
+async fn download(
+    State(share): State<Arc<Share>>,
+    Path((token, _name)): Path<(String, String)>,
+) -> Result<Response, (StatusCode, &'static str)> {
     // The same answer for a wrong secret and a wrong path, so nothing can be probed.
     if !net::secret_eq(&token, &share.token) {
         return Err((StatusCode::NOT_FOUND, "not found"));
@@ -84,21 +97,21 @@ async fn download(State(share): State<Arc<Share>>, Path((token, _name)): Path<(S
             Err(e) => Some((Err(e), None)),
         }
     });
-    let ascii: String = share.name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' }).collect();
+    let odd = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '));
+    let ascii = share.name.replace(odd, "_");
     let disposition = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{}", encode(&share.name));
-    let mut response = Response::new(Body::from_stream(stream));
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&disposition).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "bad file name"))?);
-    Ok(response.into_response())
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+        (header::CONTENT_LENGTH, len.to_string()),
+        (header::CONTENT_DISPOSITION, disposition),
+    ];
+    Ok((headers, [NO_STORE], Body::from_stream(stream)).into_response())
 }
 
 /// Serve until the allowed downloads are used or `minutes` pass.
-pub async fn run(share: Arc<Share>, bind: std::net::SocketAddr, minutes: u64, on_ready: impl FnOnce(u16)) -> Result<()> {
+pub async fn run(share: Arc<Share>, bind: std::net::SocketAddr, minutes: u64, on_ready: impl FnOnce()) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind).await.with_context(|| format!("cannot listen on {bind}"))?;
-    on_ready(listener.local_addr()?.port());
+    on_ready();
     let stop = share.clone();
     let expire = tokio::time::sleep(Duration::from_secs(minutes * 60));
     let finished = async move {

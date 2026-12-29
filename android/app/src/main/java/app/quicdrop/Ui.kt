@@ -8,6 +8,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -24,13 +26,13 @@ enum class Kind { PRIMARY, SECONDARY, DANGER, TEXT }
  * icon: its blue (#2740FC) to cyan (#05F8FE) gradient is the brand, with a light and a dark palette.
  */
 class Ui(private val ctx: Context) {
-    private val night = ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private val night =
+        ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private fun c(v: Long) = v.toInt()
 
     val brand = c(0xFF2740FC)
     val brandMid = c(0xFF0198FE)
     val brand2 = c(0xFF05D8FD)
-    val bg = if (night) c(0xFF070B1C) else c(0xFFF3F6FD)
     val card = if (night) c(0xFF0F1630) else c(0xFFFFFFFF)
     val field = if (night) c(0xFF0A1026) else c(0xFFF7F9FE)
     val line = if (night) c(0xFF1F2A4D) else c(0xFFE1E7F5)
@@ -38,7 +40,6 @@ class Ui(private val ctx: Context) {
     val muted = if (night) c(0xFF94A0C4) else c(0xFF5B6785)
     val accent = if (night) c(0xFF7C93FF) else c(0xFF2740FC)
     val danger = if (night) c(0xFFFF6B76) else c(0xFFD92D3A)
-    val ok = if (night) c(0xFF3DDC84) else c(0xFF12A150)
 
     fun dp(n: Int) = (n * ctx.resources.displayMetrics.density + 0.5f).toInt()
 
@@ -50,10 +51,49 @@ class Ui(private val ctx: Context) {
 
     /** The brand gradient, as in the icon: top-left blue to bottom-right cyan. */
     fun gradient(radiusDp: Int = 0): GradientDrawable =
-        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(brand, brandMid, brand2)).apply { cornerRadius = dp(radiusDp).toFloat() }
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(brand, brandMid, brand2))
+            .apply { cornerRadius = dp(radiusDp).toFloat() }
+
+    /** `color` with this opacity (0 to 255). */
+    fun fade(color: Int, alpha: Int) = color and 0x00FFFFFF or (alpha shl 24)
 
     private fun ripple(content: Drawable, radiusDp: Int): Drawable =
         RippleDrawable(ColorStateList.valueOf(if (night) 0x33FFFFFF else 0x22000000), content, shape(Color.WHITE, radiusDp))
+
+    // ------------------------------------------------------------ layout
+
+    /** As wide as the parent, as tall as needed. */
+    fun fullWidth(margins: LinearLayout.LayoutParams.() -> Unit = {}) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply(margins)
+
+    /** Only as big as needed. */
+    fun wrapped() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+    /** Views one above the other. */
+    fun column(vararg views: View) = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        views.forEach(::addView)
+    }
+
+    /** Buttons side by side, sharing the width. */
+    fun row(vararg views: View) = LinearLayout(ctx).apply {
+        views.forEachIndexed { i, view ->
+            val share = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            share.topMargin = dp(8)
+            if (i > 0) share.marginStart = dp(8)
+            addView(view, share)
+        }
+    }
+
+    /** A rounded white (or dark navy) card with a heading, the container for each group of controls. */
+    fun card(title: String, vararg views: View) = column(heading(title), *views).apply {
+        background = shape(card, 20, line)
+        elevation = dp(2).toFloat()
+        setPadding(dp(18), dp(16), dp(18), dp(18))
+        layoutParams = fullWidth { setMargins(dp(16), 0, dp(16), dp(14)) }
+    }
+
+    fun gap(h: Int) = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(h)) }
 
     // ------------------------------------------------------------ views
 
@@ -71,28 +111,18 @@ class Ui(private val ctx: Context) {
         this.text = label
         isAllCaps = false
         textSize = 14.5f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = MEDIUM
         stateListAnimator = null
         minHeight = dp(46); minimumHeight = dp(46); minWidth = 0; minimumWidth = 0
         setPadding(dp(18), 0, dp(18), 0)
         style(this, kind)
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
-    }
-
-    /** A rounded white (or dark navy) card, the container for each group of controls. */
-    fun card(): LinearLayout = LinearLayout(ctx).apply {
-        orientation = LinearLayout.VERTICAL
-        background = shape(card, 20, line)
-        elevation = dp(2).toFloat()
-        setPadding(dp(18), dp(16), dp(18), dp(18))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { setMargins(dp(16), 0, dp(16), dp(14)) }
+        layoutParams = fullWidth { topMargin = dp(8) }
     }
 
     fun heading(t: String) = TextView(ctx).apply {
         text = t.uppercase(); textSize = 12f; letterSpacing = 0.08f; setTextColor(accent)
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = BOLD
         setPadding(0, 0, 0, dp(8))
     }
 
@@ -104,14 +134,12 @@ class Ui(private val ctx: Context) {
         text = t; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(muted); setTextIsSelectable(true)
     }
 
-    fun gap(h: Int = 8) = View(ctx).apply { layoutParams = LinearLayout.LayoutParams(1, dp(h)) }
-
     fun toggle(label: String, on: Boolean, changed: (Boolean) -> Unit) = Switch(ctx).apply {
         text = label; textSize = 14.5f; setTextColor(this@Ui.text); isChecked = on
         setPadding(0, dp(10), 0, dp(10))
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         thumbTintList = ColorStateList(states, intArrayOf(accent, if (night) c(0xFF6B7699) else c(0xFFB4BED8)))
-        trackTintList = ColorStateList(states, intArrayOf(accent and 0x00FFFFFF or 0x66000000, line))
+        trackTintList = ColorStateList(states, intArrayOf(fade(accent, 0x66), line))
         setOnCheckedChangeListener { _, v -> changed(v) }
     }
 
@@ -120,27 +148,21 @@ class Ui(private val ctx: Context) {
         textSize = 14.5f; setTextColor(this@Ui.text); setHintTextColor(muted)
         background = shape(field, 12, line)
         setPadding(dp(14), dp(12), dp(14), dp(12))
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
-    }
-
-    /** Buttons side by side, sharing the width. */
-    fun row(vararg views: View) = LinearLayout(ctx).apply {
-        orientation = LinearLayout.HORIZONTAL
-        views.forEachIndexed { i, v ->
-            v.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                topMargin = dp(8); if (i > 0) marginStart = dp(8)
-            }
-            addView(v)
-        }
+        layoutParams = fullWidth { topMargin = dp(8) }
     }
 
     /** A pill like "● Receiving" for the header. */
-    fun pill(t: String, dot: Int) = TextView(ctx).apply {
-        val s = android.text.SpannableString("●  $t")
-        s.setSpan(android.text.style.ForegroundColorSpan(dot), 0, 1, 0)
-        text = s; textSize = 12f; setTextColor(Color.WHITE)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    fun pill(t: String, dot: Long) = TextView(ctx).apply {
+        text = SpannableString("●  $t").apply { setSpan(ForegroundColorSpan(c(dot)), 0, 1, 0) }
+        textSize = 12f; setTextColor(Color.WHITE)
+        typeface = MEDIUM
         background = shape(0x33FFFFFF, 16, 0x55FFFFFF)
-        setPadding(dp(12), dp(6), dp(12), dp(6)); gravity = Gravity.CENTER
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        gravity = Gravity.CENTER
+    }
+
+    companion object {
+        val MEDIUM: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 }

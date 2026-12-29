@@ -1,3 +1,5 @@
+//! Who this device is: its certificate, its key, and the fingerprint others know it by.
+
 use anyhow::{Context, Result};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
@@ -14,6 +16,11 @@ pub struct Identity {
 
 pub fn fingerprint_of(cert: &CertificateDer<'_>) -> String {
     format!("{:x}", Sha256::digest(cert.as_ref()))
+}
+
+/// Whether `s` is a fingerprint as we store them: 64 lowercase hex characters.
+pub fn is_fingerprint(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `~/.config/quicdrop` (or the platform equivalent). A pre-rename `quickdrop` folder is moved

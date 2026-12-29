@@ -2,13 +2,16 @@ package app.quicdrop
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.IntentCompat
 import kotlin.concurrent.thread
 
 /**
@@ -17,94 +20,110 @@ import kotlin.concurrent.thread
  * device" on, there is nothing to pick.
  */
 class SendActivity : Activity() {
+    /** What was shared: what to call it, and how to send it to a device (blocking; returns "" or an error). */
+    private class Shared(val what: String, val isEmpty: Boolean = false, val sendTo: (device: String) -> String)
+
     private lateinit var list: LinearLayout
     private lateinit var status: TextView
     private lateinit var bar: ProgressBar
     private val handler = Handler(Looper.getMainLooper())
     private var sending = false
-    private var directToTarget = false   // chosen by name in the share sheet: close when the send is done
+    private var closeWhenSent = false
+
     private val ticker = object : Runnable {
         override fun run() {
             if (!sending) return
-            val (done, total) = Native.progress().split('\t').let { (it.getOrNull(0)?.toLongOrNull() ?: 0L) to (it.getOrNull(1)?.toLongOrNull() ?: 0L) }
-            if (total > 0) {
-                bar.isIndeterminate = false
-                bar.max = 1000
-                bar.progress = (done * 1000 / total).toInt()
-            }
+            showProgress()
             handler.postDelayed(this, 400)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val uris = sharedUris(intent)
-        val tree = intent.getStringExtra(EXTRA_TREE)?.let(Uri::parse)
-        val text = if (uris.isEmpty() && tree == null) intent.getStringExtra(Intent.EXTRA_TEXT) else null
-        val what = when {
-            tree != null -> "a folder"
-            text != null -> "text"
-            else -> "${uris.size} file(s)"
-        }
-        val ui = Ui(this)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(22), ui.dp(22), ui.dp(22), ui.dp(22)) }
-        list.addView(ui.heading("QuicDrop"))
-        list.addView(ui.label("Send $what to…", 20f).apply { typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD); setPadding(0, 0, 0, ui.dp(8)) })
-        status = ui.note("").apply { setPadding(0, ui.dp(12), 0, 0) }
-        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            isIndeterminate = true; visibility = android.view.View.GONE
-            progressTintList = android.content.res.ColorStateList.valueOf(ui.accent)
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(ui.accent)
-        }
-
         Shortcuts.publish(this)
-        val all = devices(this)
+        val shared = shared()
         val preferred = Prefs.str(this, Prefs.DEFAULT)
-        val devices = all.sortedByDescending { it.name == preferred }
-        if (devices.isEmpty()) list.addView(ui.note("No paired devices yet. Open QuicDrop and pair one."))
-        val go = { device: Device ->
-            when {
-                tree != null -> send(device) { Sender.sendTree(this, device.name, tree) { m -> runOnUiThread { status.text = m } } }
-                text != null -> send(device) { Native.sendClip(configDir(this), device.name, text).let { if (it.isEmpty()) "" else "Failed: $it" } }
-                else -> send(device) { Sender.send(this, device.name, uris) { m -> runOnUiThread { status.text = m } } }
-            }
-        }
-        for (device in devices) {
-            val isDefault = device.name == preferred
-            list.addView(ui.button(if (isDefault) "★  ${device.name}" else device.name, if (isDefault) Kind.PRIMARY else Kind.SECONDARY) { go(device) })
-        }
-        list.addView(bar)
-        list.addView(status)
-        setContentView(list)
+        val devices = devices(this).sortedByDescending { it.name == preferred }
+        show(shared, devices, preferred)
+
         // Picked by name in the share sheet ("Direct Share"), or "Share goes straight to the default device":
         // either way there is nothing left to tap.
-        val chosen = Shortcuts.deviceOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))?.let { name -> devices.firstOrNull { it.name == name } }
-        val target = chosen ?: devices.firstOrNull { it.name == preferred }.takeIf { Prefs.bool(this, Prefs.QUICK) }
-        if (target != null && (uris.isNotEmpty() || tree != null || text != null)) { directToTarget = chosen != null; go(target) }
+        val quick = Prefs.bool(this, Prefs.QUICK)
+        val picked = Shortcuts.deviceOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
+        val chosen = devices.firstOrNull { it.name == picked }
+        val target = chosen ?: devices.firstOrNull { quick && it.name == preferred }
+        closeWhenSent = quick || (chosen != null && !shared.isEmpty)
+        if (target != null && !shared.isEmpty) send(shared, target)
     }
 
-    private fun sharedUris(intent: Intent): List<Uri> = when (intent.action) {
-        Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
-        Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+    private fun shared(): Shared {
+        val progress = { message: String -> runOnUiThread { status.text = message } }
+        val tree = intent.getStringExtra(EXTRA_TREE)?.let(Uri::parse)
+        val uris = sharedUris()
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+        return when {
+            tree != null -> Shared("a folder") { Sender.sendTree(this, it, tree, progress) }
+            uris.isEmpty() && text != null -> Shared("text") { device ->
+                val error = Native.sendClip(configDir(this), device, text)
+                if (error.isEmpty()) "" else "Failed: $error"
+            }
+            else -> Shared("${uris.size} file(s)", uris.isEmpty()) { Sender.send(this, it, uris, progress) }
+        }
+    }
+
+    private fun sharedUris(): List<Uri> = when (intent.action) {
+        Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+        Intent.ACTION_SEND_MULTIPLE ->
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
         else -> emptyList()
     }
 
-    /** Run `work` (blocking, returns "" or an error) off the main thread, with a progress bar. */
-    private fun send(device: Device, work: () -> String) {
+    private fun show(shared: Shared, devices: List<Device>, preferred: String) {
+        val ui = Ui(this)
+        val title = ui.label("Send ${shared.what} to…", 20f).apply { typeface = Ui.BOLD; setPadding(0, 0, 0, ui.dp(8)) }
+        list = ui.column(ui.heading("QuicDrop"), title).apply { setPadding(ui.dp(22), ui.dp(22), ui.dp(22), ui.dp(22)) }
+        if (devices.isEmpty()) list.addView(ui.note("No paired devices yet. Open QuicDrop and pair one."))
+        for (device in devices) {
+            val isDefault = device.name == preferred
+            val label = if (isDefault) "★  ${device.name}" else device.name
+            list.addView(ui.button(label, if (isDefault) Kind.PRIMARY else Kind.SECONDARY) { send(shared, device) })
+        }
+        bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(ui.accent)
+            indeterminateTintList = ColorStateList.valueOf(ui.accent)
+        }
+        status = ui.note("").apply { setPadding(0, ui.dp(12), 0, 0) }
+        list.addView(bar)
+        list.addView(status)
+        setContentView(list)
+    }
+
+    private fun showProgress() {
+        val (done, total) = Native.progress().split('\t').map { it.toLongOrNull() ?: 0L }
+        if (total <= 0) return
+        bar.isIndeterminate = false
+        bar.max = 1000
+        bar.progress = (done * 1000 / total).toInt()
+    }
+
+    /** Send off the main thread, with a progress bar. */
+    private fun send(shared: Shared, device: Device) {
         for (i in 0 until list.childCount) list.getChildAt(i).isEnabled = false
         if (Prefs.str(this, Prefs.DEFAULT).isEmpty()) Prefs.setStr(this, Prefs.DEFAULT, device.name)
-        bar.visibility = android.view.View.VISIBLE
+        bar.visibility = View.VISIBLE
         bar.isIndeterminate = true
         status.text = "Sending to ${device.name}…"
         sending = true
         handler.post(ticker)
         thread {
-            val error = work()
+            val error = shared.sendTo(device.name)
             runOnUiThread {
                 sending = false
-                bar.visibility = android.view.View.GONE
+                bar.visibility = View.GONE
                 status.text = error.ifEmpty { "Sent to ${device.name}" }
-                if (error.isEmpty() && (directToTarget || Prefs.bool(this, Prefs.QUICK))) finish()
+                if (error.isEmpty() && closeWhenSent) finish()
             }
         }
     }

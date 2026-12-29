@@ -4,18 +4,25 @@
 //! paired once by exchanging certificate fingerprints; after that both sides
 //! of every connection must present a pinned certificate (mutual TLS).
 
-pub mod identity;
 pub mod app;
 pub mod clip;
+pub mod connect;
 pub mod discover;
+pub mod identity;
 pub mod mesh;
+pub mod names;
 pub mod net;
 pub mod pair;
-pub mod relay;
 pub mod peers;
+pub mod relay;
+pub mod server;
 pub mod syncstate;
 pub mod tls;
 pub mod transfer;
+mod wire;
+
+#[cfg(test)]
+mod testing;
 
 pub use identity::Identity;
 pub use peers::{Peer, Peers};
@@ -42,3 +49,5 @@ pub const DEFAULT_PORT: u16 = 4455;
 pub const DEFAULT_HTTP_PORT: u16 = 4456;
 /// UDP port used only while `qd pair` is waiting for a new device.
 pub const PAIR_PORT: u16 = 4457;
+/// Default UDP control port of a relay.
+pub const RELAY_PORT: u16 = 4460;

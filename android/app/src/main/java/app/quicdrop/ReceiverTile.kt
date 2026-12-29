@@ -10,7 +10,7 @@ class ReceiverTile : TileService() {
     override fun onStartListening() = update()
 
     override fun onClick() {
-        if (ReceiverService.running) ReceiverService.stop(this) else ReceiverService.start(this)
+        ReceiverService.toggle(this)
         Handler(Looper.getMainLooper()).postDelayed({ update() }, 700)
     }
 

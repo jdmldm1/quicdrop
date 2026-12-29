@@ -1,7 +1,10 @@
 //! Remembers how the last `qd sync` went, so a timer that fails silently is visible in `qd status`.
 
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct SyncStatus {

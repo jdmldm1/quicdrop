@@ -1,7 +1,12 @@
-use crate::{mesh::Mesh, syncstate};
-use anyhow::{bail, Result};
+//! The paired devices, by name: a view of the replicated device list for everything that sends or receives.
+
+use crate::{discover, identity::is_fingerprint, mesh::Mesh, syncstate};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{collections::BTreeMap, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Peer {
@@ -21,7 +26,7 @@ impl Peer {
 
     /// Like [`Peer::addresses`], but with wherever the device was just seen on the local network first.
     pub fn addresses_live(&self) -> Vec<String> {
-        let mut all = crate::discover::live(&self.fingerprint);
+        let mut all = discover::live(&self.fingerprint);
         for a in self.addresses() {
             if !all.iter().any(|x| x == a) {
                 all.push(a.to_string());
@@ -48,20 +53,29 @@ struct PeersFile {
     peers: BTreeMap<String, Peer>,
 }
 
+fn settings_path(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
+}
+
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
-    if path.exists() { Ok(serde_json::from_slice(&std::fs::read(path)?)?) } else { Ok(T::default()) }
+    if path.exists() {
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    } else {
+        Ok(T::default())
+    }
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(std::fs::write(path, serde_json::to_vec_pretty(value)?)?)
 }
 
+/// The `devices.txt` this device imports from, if any.
 pub fn devices_file(dir: &Path) -> Result<Option<PathBuf>> {
-    Ok(read_json::<Settings>(&dir.join("settings.json"))?.devices_file)
+    Ok(read_json::<Settings>(&settings_path(dir))?.devices_file)
 }
 
 pub fn set_devices_file(dir: &Path, file: Option<PathBuf>) -> Result<()> {
-    let path = dir.join("settings.json");
+    let path = settings_path(dir);
     let devices_file = file.map(std::fs::canonicalize).transpose()?;
     write_json(&path, &Settings { devices_file, ..read_json(&path)? })
 }
@@ -70,14 +84,12 @@ pub fn set_devices_file(dir: &Path, file: Option<PathBuf>) -> Result<()> {
 /// `"discovery": false`: worth it on a machine with very many network interfaces, such as a Kubernetes
 /// node, where the mDNS thread works on every one of them and can keep a processor core busy.
 pub fn discovery(dir: &Path) -> Result<bool> {
-    Ok(read_json::<Settings>(&dir.join("settings.json"))?.discovery.unwrap_or(true))
+    Ok(read_json::<Settings>(&settings_path(dir))?.discovery.unwrap_or(true))
 }
 
 fn normalize(fingerprint: &str) -> Result<String> {
     let fp = fingerprint.trim().to_lowercase();
-    if fp.len() != 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("fingerprint must be 64 hex characters (SHA-256)");
-    }
+    ensure!(is_fingerprint(&fp), "fingerprint must be 64 hex characters (SHA-256)");
     Ok(fp)
 }
 
@@ -90,10 +102,41 @@ pub fn parse_devices(text: &str, own_fingerprint: &str) -> Result<BTreeMap<Strin
         let Some(fp) = fields.next() else { bail!("line {}: expected `name fingerprint [address]`", n + 1) };
         let fingerprint = normalize(fp)?;
         if fingerprint != own_fingerprint {
-            peers.insert(name.to_string(), Peer { fingerprint, addr: fields.next().map(String::from), alt: Vec::new() });
+            peers
+                .insert(name.to_string(), Peer { fingerprint, addr: fields.next().map(String::from), alt: Vec::new() });
         }
     }
     Ok(peers)
+}
+
+/// Bring a pre-mesh `peers.json` into the list, once. True if there was one.
+fn import_legacy(dir: &Path, mesh: &mut Mesh) -> Result<bool> {
+    let legacy = dir.join("peers.json");
+    if !legacy.exists() {
+        return Ok(false);
+    }
+    for (name, p) in read_json::<PeersFile>(&legacy)?.peers {
+        if let Ok(fingerprint) = normalize(&p.fingerprint) {
+            mesh.seed(&fingerprint, &name, p.addr.into_iter().collect());
+        }
+    }
+    let _ = std::fs::rename(&legacy, dir.join("peers.json.migrated"));
+    Ok(true)
+}
+
+/// Bring in what the configured `devices.txt` lists and the mesh has never heard of. True if anything was new.
+fn import_devices_file(dir: &Path, own: &str, mesh: &mut Mesh) -> Result<bool> {
+    let Some(file) = devices_file(dir)? else { return Ok(false) };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if mesh.is_empty() => return Err(anyhow!("{}: {e}", file.display())),
+        Err(_) => return Ok(false),
+    };
+    let mut changed = false;
+    for (name, p) in parse_devices(&text, own)? {
+        changed |= mesh.seed(&p.fingerprint, &name, p.addr.into_iter().collect());
+    }
+    Ok(changed)
 }
 
 /// Paired devices: everything in the replicated device list ([`crate::mesh`]). Entries from an old
@@ -110,30 +153,9 @@ impl Peers {
     /// fine once the mesh knows other devices (it was only ever a way to get them in).
     pub fn load(dir: &Path, own_fingerprint: &str) -> Result<Self> {
         let mut mesh = Mesh::load(dir)?;
-        let mut dirty = false;
-
-        let legacy = dir.join("peers.json");
-        if legacy.exists() {
-            for (name, p) in read_json::<PeersFile>(&legacy)?.peers {
-                if let Ok(fp) = normalize(&p.fingerprint) {
-                    mesh.seed(&fp, &name, p.addr.into_iter().collect());
-                }
-            }
-            let _ = std::fs::rename(&legacy, dir.join("peers.json.migrated"));
-            dirty = true;
-        }
-        if let Some(file) = devices_file(dir)? {
-            match std::fs::read_to_string(&file) {
-                Ok(text) => {
-                    for (name, p) in parse_devices(&text, own_fingerprint)? {
-                        dirty |= mesh.seed(&p.fingerprint, &name, p.addr.into_iter().collect());
-                    }
-                }
-                Err(e) if mesh.is_empty() => return Err(anyhow::anyhow!("{}: {e}", file.display())),
-                Err(_) => {}
-            }
-        }
-        if dirty {
+        let migrated = import_legacy(dir, &mut mesh)?;
+        let imported = import_devices_file(dir, own_fingerprint, &mut mesh)?;
+        if migrated || imported {
             let _ = mesh.save(dir); // a read-only config dir still works for this run
         }
         let mut peers = Self { mesh, dir: dir.to_path_buf(), own: own_fingerprint.to_string(), view: BTreeMap::new() };
@@ -144,8 +166,10 @@ impl Peers {
     fn rebuild(&mut self) {
         let mut view = BTreeMap::new();
         for e in self.mesh.entries.values().filter(|e| !e.removed && e.fingerprint != self.own) {
-            let name = if view.contains_key(&e.name) { format!("{}-{}", e.name, &e.fingerprint[..4]) } else { e.name.clone() };
-            view.insert(name, Peer { fingerprint: e.fingerprint.clone(), addr: e.addrs.first().cloned(), alt: e.addrs.iter().skip(1).cloned().collect() });
+            let taken = view.contains_key(&e.name);
+            let name = if taken { format!("{}-{}", e.name, &e.fingerprint[..4]) } else { e.name.clone() };
+            let mut addrs = e.addrs.iter().cloned();
+            view.insert(name, Peer { fingerprint: e.fingerprint.clone(), addr: addrs.next(), alt: addrs.collect() });
         }
         self.view = view;
     }
@@ -179,6 +203,11 @@ impl Peers {
         self.view.get(name)
     }
 
+    /// [`Peers::get`], or an error that names the device.
+    pub fn require(&self, name: &str) -> Result<&Peer> {
+        self.get(name).with_context(|| format!("unknown device {name}; pair first"))
+    }
+
     /// Every paired device as (name, peer).
     pub fn all(&self) -> Vec<(&str, &Peer)> {
         self.view.iter().map(|(n, p)| (n.as_str(), p)).collect()
@@ -198,7 +227,10 @@ mod tests {
 
     #[test]
     fn parses_devices_with_comments_and_skips_self() {
-        let text = format!("# header\n\nshiloh {A} 100.1.1.1  # a trailing comment\nmanassas {} \nme {B}\n", B.to_uppercase().replace("ME", "me"));
+        let text = format!(
+            "# header\n\nshiloh {A} 100.1.1.1  # a trailing comment\nmanassas {} \nme {B}\n",
+            B.to_uppercase().replace("ME", "me")
+        );
         let peers = parse_devices(&text, B).unwrap();
         assert_eq!(peers.len(), 1, "own fingerprint is skipped");
         assert_eq!(peers["shiloh"].addr.as_deref(), Some("100.1.1.1"));
@@ -220,7 +252,11 @@ mod tests {
         let file = dir.path().join("devices.txt");
         std::fs::write(&file, format!("shiloh {A} 1.1.1.1\n")).unwrap();
         set_devices_file(dir.path(), Some(file.clone())).unwrap();
-        std::fs::write(dir.path().join("peers.json"), format!(r#"{{"peers":{{"phone":{{"fingerprint":"{B}","addr":"2.2.2.2"}}}}}}"#)).unwrap();
+        std::fs::write(
+            dir.path().join("peers.json"),
+            format!(r#"{{"peers":{{"phone":{{"fingerprint":"{B}","addr":"2.2.2.2"}}}}}}"#),
+        )
+        .unwrap();
 
         let peers = Peers::load(dir.path(), "me").unwrap();
         assert_eq!(peers.get("shiloh").unwrap().addr.as_deref(), Some("1.1.1.1"));

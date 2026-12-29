@@ -22,7 +22,8 @@ object Shortcuts {
     fun publish(context: Context) {
         val manager = context.getSystemService(ShortcutManager::class.java) ?: return
         val preferred = Prefs.str(context, Prefs.DEFAULT)
-        val names = devices(context).map { it.name }.sortedByDescending { it == preferred }.take(manager.maxShortcutCountPerActivity.coerceAtMost(8))
+        val limit = manager.maxShortcutCountPerActivity.coerceAtMost(8)
+        val names = devices(context).map { it.name }.sortedByDescending { it == preferred }.take(limit)
         val signature = names.joinToString("\n")
         if (signature == published) return
         val open = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)

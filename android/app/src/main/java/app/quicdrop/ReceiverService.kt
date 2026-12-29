@@ -1,15 +1,16 @@
 package app.quicdrop
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import java.io.File
+import org.json.JSONArray
 
 /**
  * Runs the QUIC receiver (UDP 4455) as a foreground service. Files land in the app's own folder
@@ -17,6 +18,12 @@ import java.io.File
  */
 class ReceiverService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private var ticks = 0
+    private var web: UploadServer? = null
+    private var watcher: Watcher? = null
+    private var multicast: WifiManager.MulticastLock? = null
+
+    /** Every second: act on what the Rust side has logged. */
     private val pump = object : Runnable {
         override fun run() {
             Native.drainLog().lines().filter { it.isNotBlank() }.forEach(::onLog)
@@ -25,37 +32,13 @@ class ReceiverService : Service() {
         }
     }
 
-    private var ticks = 0
-    private var web: UploadServer? = null
-    private var watcher: Watcher? = null
-    private var multicast: android.net.wifi.WifiManager.MulticastLock? = null
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val channel = NotificationChannel("receiver", "Receiver", NotificationManager.IMPORTANCE_LOW)
-        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        val open = android.app.PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
-        val note = Notification.Builder(this, "receiver")
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("QuicDrop is receiving")
-            .setContentText("Listening on UDP $PORT")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
-        startForeground(1, note)
-
-        // Finding devices on the local network needs multicast, which Android filters out unless asked.
-        if (multicast == null) {
-            multicast = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
-                .createMulticastLock("quicdrop").apply { setReferenceCounted(false); acquire() }
-        }
+        startForeground(1, Notifications.receiving(this))
+        allowMulticast()
         Native.setName(ownName(this))
-        val error = Native.startReceiver(configDir(this), receivedDir(this).path, PORT)
+        val error = Native.startReceiver(configDir(this), receivedDir().path, PORT)
         if (error.isNotEmpty()) {
             Status.add("could not start receiver: $error")
             stopSelf()
@@ -68,17 +51,31 @@ class ReceiverService : Service() {
         return START_STICKY
     }
 
+    /** Finding devices on the local network needs multicast, which Android filters out unless asked. */
+    private fun allowMulticast() {
+        if (multicast != null) return
+        val wifi = applicationContext.getSystemService(WifiManager::class.java)
+        multicast = wifi.createMulticastLock("quicdrop").apply { setReferenceCounted(false); acquire() }
+    }
+
     /** The optional parts follow the settings every time the service is (re)started. */
     private fun applySettings() {
-        web?.stop(); web = null
+        stopOptionalParts()
         if (Prefs.bool(this, Prefs.WEB)) web = UploadServer(this).also { it.start() }
-        watcher?.stop(); watcher = null
         if (Prefs.bool(this, Prefs.WATCH)) watcher = Watcher(this).also { it.start() }
     }
 
+    private fun stopOptionalParts() {
+        web?.stop()
+        web = null
+        watcher?.stop()
+        watcher = null
+    }
+
     override fun onDestroy() {
-        web?.stop(); watcher?.stop()
-        multicast?.release(); multicast = null
+        stopOptionalParts()
+        multicast?.release()
+        multicast = null
         running = false
         handler.removeCallbacks(pump)
         Native.stopReceiver()
@@ -87,85 +84,49 @@ class ReceiverService : Service() {
     }
 
     private fun onLog(line: String) {
-        if (line.startsWith("clipboard ")) return onClipboard(line)
+        if (line.startsWith("clipboard ")) return onClipboard(line.removePrefix("clipboard "))
         Status.add(line)
-        if (!line.startsWith("received ")) return
-        val path = line.removePrefix("received ").substringBeforeLast(" from ")
-        val from = line.substringAfterLast(" from ", "another device")
-        val file = File(path)
+        if (line.startsWith("received ")) onFile(line.removePrefix("received "))
+    }
+
+    /** `<path> from <device>`: a file has arrived. */
+    private fun onFile(arrival: String) {
+        val file = File(arrival.substringBeforeLast(" from "))
+        val from = arrival.substringAfterLast(" from ", "another device")
         if (!file.exists()) return
-        val uri = publishToDownloadsUri(this, file) ?: return
+        val uri = Downloads.save(this, file) ?: return
         Status.add("saved ${file.name} to Downloads/QuicDrop")
-        notify("Received ${file.name}", "from $from — tap to open", openIntent(uri, file.name))
+        Notifications.file(this, uri, file.name, from)
     }
 
-    /** Text pushed from another device lands on this device's clipboard. */
-    private fun onClipboard(line: String) {
-        val rest = line.removePrefix("clipboard ")
-        val who = rest.substringBefore(' ')
-        val text = try { org.json.JSONArray("[" + rest.substringAfter(' ') + "]").getString(0) } catch (e: Exception) { return }
-        getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("QuicDrop", text))
-        Status.add("clipboard from $who (${text.length} characters)")
-        notify("Clipboard from $who", "${text.length} characters copied — paste anywhere", null)
+    /** `<device> <text as a JSON string>`: text pushed from another device lands on this device's clipboard. */
+    private fun onClipboard(arrival: String) {
+        val from = arrival.substringBefore(' ')
+        val text = try {
+            JSONArray("[${arrival.substringAfter(' ')}]").getString(0)
+        } catch (_: Exception) {
+            return
+        }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("QuicDrop", text))
+        Status.add("clipboard from $from (${text.length} characters)")
+        Notifications.clipboard(this, from, text.length)
     }
 
-    private fun openIntent(uri: android.net.Uri, name: String): android.app.PendingIntent {
-        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
-        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        return android.app.PendingIntent.getActivity(this, uri.hashCode(), view, android.app.PendingIntent.FLAG_IMMUTABLE)
-    }
-
-    private fun notify(title: String, text: String, tap: android.app.PendingIntent?) = announce(this, title, text, tap)
+    private fun receivedDir() = File(getExternalFilesDir(null), "received").apply { mkdirs() }
 
     companion object {
-        /** "Received ..." notification: tap opens the file, the Folder action opens Downloads/QuicDrop. */
-        fun announce(context: Context, title: String, text: String, tap: android.app.PendingIntent?, folder: Boolean = tap != null) {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel("arrived", "Received", NotificationManager.IMPORTANCE_DEFAULT))
-            val note = Notification.Builder(context, "arrived").setSmallIcon(R.drawable.ic_notification).setContentTitle(title).setContentText(text).setAutoCancel(true)
-            if (tap != null) note.setContentIntent(tap)
-            if (folder) {
-                val open = android.app.PendingIntent.getActivity(context, 7, receivedFolderIntent(), android.app.PendingIntent.FLAG_IMMUTABLE)
-                note.addAction(Notification.Action.Builder(null, "Open folder", open).build())
-            }
-            manager.notify((System.nanoTime() and 0x7fffffff).toInt(), note.build())
-        }
-
-        /** The file manager, at Downloads/QuicDrop where received files are kept. */
-        fun receivedFolderIntent(): Intent =
-            Intent(Intent.ACTION_VIEW)
-                .setDataAndType(android.net.Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload%2FQuicDrop"), "vnd.android.document/directory")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-
-        fun openReceivedFolder(context: Context) {
-            try {
-                context.startActivity(receivedFolderIntent())
-            } catch (e: Exception) {
-                // No file manager that takes a folder: the system Downloads screen is one tap from it.
-                try { context.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                catch (_: Exception) { android.widget.Toast.makeText(context, "Open Downloads/QuicDrop in your Files app", android.widget.Toast.LENGTH_LONG).show() }
-            }
-        }
-
         const val PORT = 4455
-        const val STOP = "stop"
+
         @Volatile var running = false
+            private set
 
-        fun receivedDir(context: Context): File = File(context.getExternalFilesDir(null), "received").apply { mkdirs() }
+        /** Start the receiver, or restart it so that changed settings take effect. */
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, ReceiverService::class.java))
+        }
 
-        fun start(context: Context) = context.startForegroundService(Intent(context, ReceiverService::class.java))
-        fun stop(context: Context) = context.stopService(Intent(context, ReceiverService::class.java))
+        fun toggle(context: Context) {
+            if (running) context.stopService(Intent(context, ReceiverService::class.java)) else start(context)
+        }
     }
-}
-
-/** A small in-memory activity log shown on the main screen. */
-object Status {
-    private val lines = ArrayDeque<String>()
-
-    @Synchronized fun add(line: String) {
-        if (lines.size >= 100) lines.removeFirst()
-        lines.addLast(line)
-    }
-
-    @Synchronized fun text(): String = lines.joinToString("\n")
 }

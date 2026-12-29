@@ -3,8 +3,8 @@
 //! `clipboard <who> <json string>`; [`parse_log`] takes that apart again.
 
 use crate::{
-    tls,
-    transfer::{self, read_msg_max, write_msg},
+    connect::connect_peer,
+    wire::{finish, read_msg_max, write_msg},
     Identity, Peer, ALPN_CLIP,
 };
 use anyhow::{ensure, Result};
@@ -26,7 +26,7 @@ struct Ack {
 /// Send `text` to `peer`, trying each of its addresses.
 pub async fn push(id: &Identity, peer: &Peer, text: &str) -> Result<()> {
     ensure!(text.len() <= MAX_TEXT, "the text is over 1 MiB; send it as a file instead");
-    let conn = transfer::connect_peer_alpn(id, peer, None, &[ALPN_CLIP]).await?;
+    let conn = connect_peer(id, peer, None, &[ALPN_CLIP]).await?;
     let (mut tx, mut rx) = conn.open_bi().await?;
     write_msg(&mut tx, &Push { text: text.to_string() }).await?;
     tx.finish()?;
@@ -38,13 +38,11 @@ pub async fn push(id: &Identity, peer: &Peer, text: &str) -> Result<()> {
 
 /// Receive one pushed text from an already-authenticated connection.
 pub(crate) async fn serve_conn(conn: quinn::Connection) -> Result<String> {
-    debug_assert!(tls::is_clip(&conn));
     let (mut tx, mut rx) = conn.accept_bi().await?;
     let push: Push = read_msg_max(&mut rx, MAX_TEXT + 1024).await?;
     ensure!(push.text.len() <= MAX_TEXT, "text too long");
     write_msg(&mut tx, &Ack { ok: true }).await?;
-    tx.finish()?;
-    let _ = tx.stopped().await;
+    finish(&mut tx).await?;
     Ok(push.text)
 }
 
@@ -62,6 +60,8 @@ pub fn parse_log(line: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{device, eventually, free_addr};
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn log_lines_round_trip_any_text() {
@@ -75,45 +75,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_paired_device_can_push_text_and_a_stranger_cannot() {
-        use crate::Peers;
-        use std::sync::{Arc, Mutex};
-        let mk = || {
-            let dir = tempfile::tempdir().unwrap();
-            let id = Identity::load_or_create(dir.path()).unwrap();
-            (dir, id)
-        };
-        let ((hub_dir, hub), (a_dir, a), (s_dir, stranger)) = (mk(), mk(), mk());
-        let mut peers = Peers::load(hub_dir.path(), &hub.fingerprint).unwrap();
-        peers.add("laptop", &a.fingerprint, None).unwrap();
-        peers.save().unwrap();
-        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let sink = seen.clone();
-        let (hub_id, dir) = (hub.clone(), hub_dir.path().to_path_buf());
-        let out = std::env::temp_dir().join("qd-clip-test");
-        let server = tokio::spawn(async move {
-            crate::transfer::serve_mesh(&hub_id, &dir, format!("127.0.0.1:{port}").parse().unwrap(), out, move |l| sink.lock().unwrap().push(l)).await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let (hub, laptop, stranger) = (device(), device(), device());
+        hub.trust("laptop", &laptop, None);
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let addr = free_addr();
+        let server = hub.serve(addr, move |line| sink.lock().unwrap().push(line)).await;
+        let hub_peer = hub.as_peer(addr);
 
-        let hub_peer = Peer { fingerprint: hub.fingerprint.clone(), addr: Some(format!("127.0.0.1:{port}")), alt: vec![] };
-        push(&a, &hub_peer, "hello
-world \"quoted\"").await.unwrap();
-        let mut line = None;
-        for _ in 0..40 {
-            line = seen.lock().unwrap().iter().find(|l| l.starts_with("clipboard ")).cloned();
-            if line.is_some() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        let line = line.expect("hub logged the clipboard");
-        assert_eq!(parse_log(&line), Some(("laptop".into(), "hello
-world \"quoted\"".into())));
+        let text = "hello\nworld \"quoted\"";
+        push(&laptop.id, &hub_peer, text).await.unwrap();
+        let seen = eventually(|| lines.lock().unwrap().iter().find_map(|l| parse_log(l))).await;
+        assert_eq!(seen, Some(("laptop".into(), text.into())));
 
-        assert!(push(&stranger, &hub_peer, "nope").await.is_err(), "an unpaired device is refused");
-        assert!(push(&a, &hub_peer, &"x".repeat(MAX_TEXT + 1)).await.is_err(), "too long");
-        drop((a_dir, s_dir));
+        assert!(push(&stranger.id, &hub_peer, "nope").await.is_err(), "an unpaired device is refused");
+        assert!(push(&laptop.id, &hub_peer, &"x".repeat(MAX_TEXT + 1)).await.is_err(), "too long");
         server.abort();
     }
 }

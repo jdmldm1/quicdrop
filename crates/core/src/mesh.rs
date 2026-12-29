@@ -14,21 +14,44 @@
 //! Nothing here goes through source control, and no Tailscale is needed: addresses are whatever each
 //! device reports for itself (Tailscale and/or its LAN address).
 
-use crate::{net, pair::peer_name, peers::Peers, syncstate, tls, transfer::{self, read_msg_max, write_msg, Log}, Identity, ALPN_MESH, DEFAULT_PORT};
+use crate::{
+    connect::connect,
+    identity::is_fingerprint,
+    net, relay,
+    server::Ctx,
+    syncstate,
+    wire::{finish, read_msg_max, write_msg},
+    Identity, Peer, Peers, ALPN_MESH, DEFAULT_PORT,
+};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Mutex, time::Duration};
-use tokio::task::JoinSet;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+use tokio::{
+    task::JoinSet,
+    time::{interval, timeout, MissedTickBehavior},
+};
 
 const MAX_ENTRIES: usize = 2000;
 const MAX_ADDRS: usize = 8;
 const MAX_MESH_MSG: usize = 1 << 20;
+/// How many seconds another device's clock may run ahead before its timestamps are pulled back.
 const FUTURE_SLACK: u64 = 300;
 /// How often a running receiver talks to the other devices.
 const ROUND: Duration = Duration::from_secs(30);
+/// How long one address of a device gets to complete an exchange.
+const ATTEMPT: Duration = Duration::from_secs(6);
 
 /// Serialises read-merge-write of `mesh.json` inside this process.
 static LOCK: Mutex<()> = Mutex::new(());
+
+fn lock() -> MutexGuard<'static, ()> {
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -43,17 +66,20 @@ pub struct Entry {
     pub removed: bool,
 }
 
+impl Entry {
+    fn new(fingerprint: &str, name: &str, addrs: Vec<String>, updated: u64) -> Self {
+        Self { fingerprint: fingerprint.into(), name: net::plain_name(name), addrs, updated, removed: false }
+    }
+}
+
 /// A total order, so two devices comparing the same pair of entries always pick the same winner.
 fn rank(e: &Entry) -> (u64, bool, &str, &[String]) {
     (e.updated, e.removed, &e.name, &e.addrs)
 }
 
 fn plain_addr(a: &str) -> bool {
-    !a.is_empty() && a.len() <= 255 && a.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'))
-}
-
-fn good_fingerprint(fp: &str) -> bool {
-    fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']');
+    !a.is_empty() && a.len() <= 255 && a.chars().all(plain)
 }
 
 #[derive(Default, Serialize, Deserialize, Clone, Debug)]
@@ -77,7 +103,7 @@ impl Mesh {
     /// Write atomically (a reader never sees half a file), merging with whatever is on disk first,
     /// so two processes saving at once lose nothing.
     pub fn save(&self, dir: &Path) -> Result<()> {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock();
         let mut merged = Self::load(dir).unwrap_or_default();
         for e in self.entries.values() {
             merged.merge_entry(e.clone());
@@ -113,11 +139,15 @@ impl Mesh {
     pub fn merge_incoming(&mut self, incoming: Vec<Entry>, own: &str, now: u64) -> usize {
         let mut changed = 0;
         for e in incoming.into_iter().take(MAX_ENTRIES) {
-            if !good_fingerprint(&e.fingerprint) || e.fingerprint == own {
+            if !is_fingerprint(&e.fingerprint) || e.fingerprint == own {
                 continue;
             }
-            let addrs: Vec<String> = e.addrs.into_iter().filter(|a| plain_addr(a)).take(MAX_ADDRS).collect();
-            let clean = Entry { name: peer_name(&e.name), addrs, updated: e.updated.min(now + FUTURE_SLACK), ..e };
+            let clean = Entry {
+                name: net::plain_name(&e.name),
+                addrs: e.addrs.into_iter().filter(|a| plain_addr(a)).take(MAX_ADDRS).collect(),
+                updated: e.updated.min(now + FUTURE_SLACK),
+                ..e
+            };
             changed += self.merge_entry(clean) as usize;
         }
         changed
@@ -129,15 +159,16 @@ impl Mesh {
         if self.entries.contains_key(fingerprint) {
             return false;
         }
-        self.entries.insert(fingerprint.into(), Entry { fingerprint: fingerprint.into(), name: peer_name(name), addrs, updated: 1, removed: false });
+        self.entries.insert(fingerprint.into(), Entry::new(fingerprint, name, addrs, 1));
         true
     }
 
     /// Set (or re-add) a device. `addrs: None` keeps the addresses we already know.
     pub fn upsert(&mut self, fingerprint: &str, name: &str, addrs: Option<Vec<String>>, now: u64) {
-        let addrs = addrs.or_else(|| self.entries.get(fingerprint).map(|e| e.addrs.clone())).unwrap_or_default();
-        let updated = now.max(self.entries.get(fingerprint).map_or(0, |e| e.updated + 1));
-        self.entries.insert(fingerprint.into(), Entry { fingerprint: fingerprint.into(), name: peer_name(name), addrs, updated, removed: false });
+        let known = self.entries.get(fingerprint);
+        let addrs = addrs.or_else(|| known.map(|e| e.addrs.clone())).unwrap_or_default();
+        let updated = now.max(known.map_or(0, |e| e.updated + 1));
+        self.entries.insert(fingerprint.into(), Entry::new(fingerprint, name, addrs, updated));
     }
 
     /// Mark a device as removed everywhere.
@@ -151,20 +182,22 @@ impl Mesh {
 
 /// Tell the mesh this device's own name and addresses (only touches the file if they changed).
 pub fn announce(dir: &Path, id: &Identity, name: &str, addrs: Vec<String>) -> Result<bool> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock();
     let mut mesh = Mesh::load(dir)?;
-    let name = peer_name(name);
-    let same = mesh.entries.get(&id.fingerprint).is_some_and(|e| !e.removed && e.name == name && (addrs.is_empty() || e.addrs == addrs));
-    if same || (addrs.is_empty() && mesh.entries.contains_key(&id.fingerprint)) {
-        return Ok(false);
+    if let Some(e) = mesh.entries.get(&id.fingerprint) {
+        // With no network there is nothing new to say, and the addresses others know are worth keeping.
+        if addrs.is_empty() || (!e.removed && e.name == net::plain_name(name) && e.addrs == addrs) {
+            return Ok(false);
+        }
     }
-    mesh.upsert(&id.fingerprint, &name, Some(addrs), syncstate::now());
+    mesh.upsert(&id.fingerprint, name, Some(addrs), syncstate::now());
     mesh.write(dir)?;
     Ok(true)
 }
 
+/// Merge another device's list into ours. Returns how many entries were new to us.
 fn absorb(dir: &Path, own: &str, entries: Vec<Entry>) -> Result<usize> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock();
     let mut mesh = Mesh::load(dir)?;
     let changed = mesh.merge_incoming(entries, own, syncstate::now());
     if changed > 0 {
@@ -182,28 +215,20 @@ struct Exchange {
     entries: Vec<Entry>,
 }
 
-/// Where a running receiver keeps the mesh, handed to its connection handler.
-#[derive(Clone)]
-pub struct Ctx {
-    pub dir: PathBuf,
-    pub own: String,
-}
-
 /// Answer one device-list exchange: take its entries, reply with ours (after merging, so both
 /// sides end up identical). Returns how many entries were new to us.
-pub(crate) async fn serve_conn(conn: quinn::Connection, ctx: &Ctx) -> Result<usize> {
+pub(crate) async fn serve_conn(conn: quinn::Connection, dir: &Path, own: &str) -> Result<usize> {
     let (mut tx, mut rx) = conn.accept_bi().await?;
     let theirs: Exchange = read_msg_max(&mut rx, MAX_MESH_MSG).await?;
-    let changed = absorb(&ctx.dir, &ctx.own, theirs.entries)?;
-    write_msg(&mut tx, &Exchange { entries: snapshot(&ctx.dir) }).await?;
-    tx.finish()?;
-    let _ = tx.stopped().await;
+    let changed = absorb(dir, own, theirs.entries)?;
+    write_msg(&mut tx, &Exchange { entries: snapshot(dir) }).await?;
+    finish(&mut tx).await?;
     Ok(changed)
 }
 
 async fn exchange_at(id: &Identity, dir: &Path, fingerprint: &str, addr: &str) -> Result<usize> {
     let socket = net::resolve(addr, DEFAULT_PORT).await?;
-    let conn = transfer::connect_alpn(id, fingerprint, socket, &[ALPN_MESH]).await?;
+    let conn = connect(id, fingerprint, socket, &[ALPN_MESH]).await?;
     let (mut tx, mut rx) = conn.open_bi().await?;
     write_msg(&mut tx, &Exchange { entries: snapshot(dir) }).await?;
     tx.finish()?;
@@ -214,12 +239,12 @@ async fn exchange_at(id: &Identity, dir: &Path, fingerprint: &str, addr: &str) -
 
 /// Swap device lists with one peer, trying each of its addresses in turn. Returns how many entries
 /// were new to us.
-pub async fn exchange(id: &Identity, dir: &Path, peer: &crate::Peer) -> Result<usize> {
+pub async fn exchange(id: &Identity, dir: &Path, peer: &Peer) -> Result<usize> {
     let mut last = anyhow!("no address known for this device");
     for addr in peer.addresses_live() {
-        match tokio::time::timeout(Duration::from_secs(6), exchange_at(id, dir, &peer.fingerprint, &addr)).await {
+        match timeout(ATTEMPT, exchange_at(id, dir, &peer.fingerprint, &addr)).await {
             Ok(Ok(changed)) => return Ok(changed),
-            Ok(Err(e)) => last = e.context(addr.to_string()),
+            Ok(Err(e)) => last = e.context(addr),
             Err(_) => last = anyhow!("{addr}: timed out"),
         }
     }
@@ -236,10 +261,10 @@ pub struct Round {
 }
 
 /// Announce this device, then swap lists with every paired device that is reachable right now.
-pub async fn sync_once(id: &Identity, dir: &Path, log: &Log) -> Result<Round> {
+pub async fn sync_once(id: &Identity, dir: &Path, log: &(impl Fn(String) + ?Sized)) -> Result<Round> {
     // Direct addresses first; the relay (if this device uses one) is the last resort.
     let mut addrs = net::local_addrs();
-    addrs.extend(crate::relay::advertised(dir));
+    addrs.extend(relay::advertised(dir));
     announce(dir, id, &net::device_name(), addrs)?;
     let peers = Peers::load(dir, &id.fingerprint)?;
     let mut tasks = JoinSet::new();
@@ -263,25 +288,21 @@ pub async fn sync_once(id: &Identity, dir: &Path, log: &Log) -> Result<Round> {
 }
 
 /// Sync with the other devices every 30 seconds, for as long as it is polled.
-pub async fn sync_loop(id: Identity, dir: PathBuf, log: Log) {
-    let mut tick = tokio::time::interval(ROUND);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+pub(crate) async fn sync_loop(id: Identity, ctx: Arc<Ctx>) {
+    let mut tick = interval(ROUND);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(e) = sync_once(&id, &dir, &log).await {
-            log(format!("device list sync failed: {e:#}"));
+        if let Err(e) = sync_once(&id, &ctx.dir, &*ctx.log).await {
+            (ctx.log)(format!("device list sync failed: {e:#}"));
         }
     }
-}
-
-/// True if a connection negotiated the device-list protocol.
-pub(crate) fn wants(conn: &quinn::Connection) -> bool {
-    tls::is_mesh(conn)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{device, free_addr};
 
     const A: &str = "4318d27cbef3fbcde7f372b712ec80d5b7abd9c490d24714ce0a02c3db788d84";
     const B: &str = "48840282d0e16fa2e2b55ab0e10833a0d5c438373177a0a77af885151b22dd95";
@@ -320,7 +341,10 @@ mod tests {
         let bad = vec![
             entry("nothex", "x", 5, false),
             entry(ME, "me", 5, true),
-            Entry { addrs: vec!["ok.example".into(), "a b;rm".into(), "".into()], ..entry(B, "Evil Name/../", 9_999_999_999, false) },
+            Entry {
+                addrs: vec!["ok.example".into(), "a b;rm".into(), "".into()],
+                ..entry(B, "Evil Name/../", 9_999_999_999, false)
+            },
         ];
         assert_eq!(m.merge_incoming(bad, ME, 1000), 1);
         assert!(!m.entries.contains_key(ME), "nobody else decides about this device");
@@ -342,83 +366,52 @@ mod tests {
 
     #[test]
     fn announce_only_writes_when_something_changed() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = Identity::load_or_create(dir.path()).unwrap();
-        assert!(announce(dir.path(), &id, "laptop", vec!["10.0.0.5".into()]).unwrap());
-        let first = Mesh::load(dir.path()).unwrap().entries[&id.fingerprint].updated;
-        assert!(!announce(dir.path(), &id, "laptop", vec!["10.0.0.5".into()]).unwrap());
-        assert!(announce(dir.path(), &id, "laptop", vec!["10.0.0.6".into()]).unwrap());
-        assert!(Mesh::load(dir.path()).unwrap().entries[&id.fingerprint].updated > first);
-        assert!(!announce(dir.path(), &id, "laptop", vec![]).unwrap(), "no network must not erase known addresses");
-    }
-
-    struct Node {
-        _dir: tempfile::TempDir,
-        path: PathBuf,
-        id: Identity,
-    }
-
-    fn node() -> Node {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let id = Identity::load_or_create(&path).unwrap();
-        Node { _dir: dir, path, id }
-    }
-
-    fn pair(a: &Node, a_calls_b: &str, b: &Node) {
-        let mut pa = Peers::load(&a.path, &a.id.fingerprint).unwrap();
-        pa.add("peer", &b.id.fingerprint, Some(a_calls_b.into())).unwrap();
-        pa.save().unwrap();
-        let mut pb = Peers::load(&b.path, &b.id.fingerprint).unwrap();
-        pb.add("peer", &a.id.fingerprint, None).unwrap();
-        pb.save().unwrap();
+        let laptop = device();
+        let announce = |addrs: &[&str]| {
+            let addrs = addrs.iter().map(|a| a.to_string()).collect();
+            announce(laptop.path(), &laptop.id, "laptop", addrs).unwrap()
+        };
+        let updated = || Mesh::load(laptop.path()).unwrap().entries[&laptop.id.fingerprint].updated;
+        assert!(announce(&["10.0.0.5"]));
+        let first = updated();
+        assert!(!announce(&["10.0.0.5"]));
+        assert!(announce(&["10.0.0.6"]));
+        assert!(updated() > first);
+        assert!(!announce(&[]), "no network must not erase known addresses");
     }
 
     #[tokio::test]
     async fn a_device_paired_with_one_member_reaches_the_whole_mesh() {
-        let (a, hub, c) = (node(), node(), node());
-        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let hub_addr = format!("127.0.0.1:{port}");
-        pair(&a, &hub_addr, &hub);
-        // `c` joins the mesh by pairing with the hub only.
-        let mut hub_peers = Peers::load(&hub.path, &hub.id.fingerprint).unwrap();
-        hub_peers.add("carol", &c.id.fingerprint, None).unwrap();
-        hub_peers.save().unwrap();
+        let (a, hub, carol) = (device(), device(), device());
+        let addr = free_addr();
+        a.trust("hub", &hub, Some(addr.to_string()));
+        hub.trust("a", &a, None);
+        hub.trust("carol", &carol, None); // carol joins the mesh by pairing with the hub only
+        let server = hub.serve(addr, |_| {}).await;
 
-        let (hub_id, hub_dir) = (hub.id.clone(), hub.path.clone());
-        let server = tokio::spawn(async move { transfer::serve_mesh(&hub_id, &hub_dir, format!("127.0.0.1:{port}").parse().unwrap(), std::env::temp_dir().join("qd-mesh-test"), |_| {}).await });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let hub_seen_by_a = a.peers().get("hub").unwrap().clone();
+        assert!(a.peers().name_of(&carol.id.fingerprint).is_none());
+        assert!(exchange(&a.id, a.path(), &hub_seen_by_a).await.unwrap() >= 1);
+        assert_eq!(a.peers().name_of(&carol.id.fingerprint), Some("carol"), "a learned about carol through the hub");
 
-        let hub_as_seen_by_a = Peers::load(&a.path, &a.id.fingerprint).unwrap().get("peer").unwrap().clone();
-        assert!(Peers::load(&a.path, &a.id.fingerprint).unwrap().name_of(&c.id.fingerprint).is_none());
-        let learned = exchange(&a.id, &a.path, &hub_as_seen_by_a).await.unwrap();
-        assert!(learned >= 1);
-        let after = Peers::load(&a.path, &a.id.fingerprint).unwrap();
-        assert!(after.name_of(&c.id.fingerprint).is_some(), "a learned about c through the hub");
-
-        // a removal made at a spreads back to the hub.
-        let mut pa = Peers::load(&a.path, &a.id.fingerprint).unwrap();
-        let carol = pa.name_of(&c.id.fingerprint).unwrap().to_string();
-        assert!(pa.remove(&carol));
-        pa.save().unwrap();
-        exchange(&a.id, &a.path, &hub_as_seen_by_a).await.unwrap();
-        assert!(Peers::load(&hub.path, &hub.id.fingerprint).unwrap().name_of(&c.id.fingerprint).is_none(), "the hub no longer trusts c");
+        // A removal made at a spreads back to the hub.
+        let mut peers = a.peers();
+        assert!(peers.remove("carol"));
+        peers.save().unwrap();
+        exchange(&a.id, a.path(), &hub_seen_by_a).await.unwrap();
+        assert!(hub.peers().name_of(&carol.id.fingerprint).is_none(), "the hub no longer trusts carol");
         server.abort();
     }
 
     #[tokio::test]
     async fn an_unpaired_device_cannot_read_or_change_the_list() {
-        let (stranger, hub) = (node(), node());
-        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut hp = Peers::load(&hub.path, &hub.id.fingerprint).unwrap();
-        hp.add("x", &"b".repeat(64), None).unwrap();
-        hp.save().unwrap();
-        let (hub_id, hub_dir) = (hub.id.clone(), hub.path.clone());
-        let server = tokio::spawn(async move { transfer::serve_mesh(&hub_id, &hub_dir, format!("127.0.0.1:{port}").parse().unwrap(), std::env::temp_dir().join("qd-mesh-test"), |_| {}).await });
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        let peer = crate::Peer { fingerprint: hub.id.fingerprint.clone(), addr: Some(format!("127.0.0.1:{port}")), alt: vec![] };
-        assert!(exchange(&stranger.id, &stranger.path, &peer).await.is_err());
-        assert!(Mesh::load(&stranger.path).unwrap().is_empty());
+        let (stranger, hub, friend) = (device(), device(), device());
+        hub.trust("friend", &friend, None);
+        let addr = free_addr();
+        let server = hub.serve(addr, |_| {}).await;
+        assert!(exchange(&stranger.id, stranger.path(), &hub.as_peer(addr)).await.is_err());
+        assert!(Mesh::load(stranger.path()).unwrap().is_empty());
+        assert!(hub.peers().name_of(&stranger.id.fingerprint).is_none());
         server.abort();
     }
 }

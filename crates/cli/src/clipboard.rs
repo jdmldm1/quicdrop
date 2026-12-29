@@ -10,7 +10,10 @@
 use anyhow::{bail, Context, Result};
 use quicdrop_core::{clip, Identity, Peers};
 use serde::{Deserialize, Serialize};
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Serialize, Deserialize, Default)]
 struct Inbox {
@@ -26,7 +29,7 @@ fn inbox_path(dir: &Path) -> PathBuf {
 
 /// Called by the receiver for each text that arrives.
 pub fn deliver(dir: &Path, from: &str, text: &str) -> Result<()> {
-    let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+    let id = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let tmp = dir.join("clip-inbox.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec(&Inbox { id, from: from.into(), text: text.into() })?)?;
     std::fs::rename(tmp, inbox_path(dir))?;
@@ -37,12 +40,16 @@ fn read_inbox(dir: &Path) -> Option<Inbox> {
     serde_json::from_slice(&std::fs::read(inbox_path(dir)).ok()?).ok()
 }
 
-pub fn get() -> Result<String> {
-    arboard::Clipboard::new().context("no clipboard here (is there a desktop session?)")?.get_text().context("the clipboard holds no text")
+fn open() -> Result<arboard::Clipboard> {
+    arboard::Clipboard::new().context("no clipboard here (is there a desktop session?)")
 }
 
-pub fn set(text: &str) -> Result<()> {
-    arboard::Clipboard::new().context("no clipboard here (is there a desktop session?)")?.set_text(text.to_string()).context("could not write the clipboard")
+pub fn get() -> Result<String> {
+    open()?.get_text().context("the clipboard holds no text")
+}
+
+fn set(text: &str) -> Result<()> {
+    open()?.set_text(text).context("could not write the clipboard")
 }
 
 /// `qd clip <device> [text...]`
@@ -52,8 +59,7 @@ pub async fn push(dir: &Path, id: &Identity, device: &str, text: Vec<String>) ->
         bail!("nothing to send: the clipboard is empty");
     }
     let peers = Peers::load(dir, &id.fingerprint)?;
-    let peer = peers.get(device).with_context(|| format!("unknown device {device}"))?;
-    clip::push(id, peer, &text).await?;
+    clip::push(id, peers.require(device)?, &text).await?;
     println!("sent {} character(s) to {device}", text.chars().count());
     Ok(())
 }
@@ -62,9 +68,7 @@ pub async fn push(dir: &Path, id: &Identity, device: &str, text: Vec<String>) ->
 pub async fn daemon(dir: &Path, id: &Identity, to: Vec<String>) -> Result<()> {
     let peers = Peers::load(dir, &id.fingerprint)?;
     for name in &to {
-        if peers.get(name).is_none() {
-            bail!("unknown device {name}");
-        }
+        peers.require(name)?;
     }
     if to.is_empty() {
         println!("clipboard: receiving only. Use `qd clip <device>` to send, or `qd clipd --to <device>` to send every copy.");
@@ -73,37 +77,35 @@ pub async fn daemon(dir: &Path, id: &Identity, to: Vec<String>) -> Result<()> {
     }
     // What the clipboard holds that we already know about, so neither side echoes the other forever.
     let mut known = get().unwrap_or_default();
-    let mut last_inbox = read_inbox(dir).map(|i| i.id).unwrap_or(0);
+    let mut last_inbox = read_inbox(dir).map_or(0, |i| i.id);
     let mut tick = tokio::time::interval(Duration::from_millis(600));
     loop {
         tick.tick().await;
-        if let Some(inbox) = read_inbox(dir) {
-            if inbox.id != last_inbox {
-                last_inbox = inbox.id;
-                if inbox.text != known && set(&inbox.text).is_ok() {
-                    println!("clipboard from {} ({} characters)", inbox.from, inbox.text.chars().count());
-                    known = inbox.text;
-                }
+        if let Some(inbox) = read_inbox(dir).filter(|i| i.id != last_inbox) {
+            last_inbox = inbox.id;
+            if inbox.text != known && set(&inbox.text).is_ok() {
+                println!("clipboard from {} ({} characters)", inbox.from, inbox.text.chars().count());
+                known = inbox.text;
             }
         }
         if to.is_empty() {
             continue;
         }
-        if let Ok(now) = get() {
-            if now != known && !now.is_empty() && now.len() <= clip::MAX_TEXT {
-                known = now.clone();
-                for name in &to {
-                    let (dir, id, name, text) = (dir.to_path_buf(), id.clone(), name.clone(), now.clone());
-                    tokio::spawn(async move {
-                        let Ok(peers) = Peers::load(&dir, &id.fingerprint) else { return };
-                        if let Some(peer) = peers.get(&name) {
-                            if let Err(e) = clip::push(&id, peer, &text).await {
-                                eprintln!("clipboard to {name} failed: {e:#}");
-                            }
-                        }
-                    });
-                }
+        let Ok(now) = get() else { continue };
+        if now != known && !now.is_empty() && now.len() <= clip::MAX_TEXT {
+            for name in &to {
+                tokio::spawn(push_copy(dir.to_path_buf(), id.clone(), name.clone(), now.clone()));
             }
+            known = now;
         }
+    }
+}
+
+/// Send one copied text to one device, in the background. A device removed since `qd clipd` started is skipped.
+async fn push_copy(dir: PathBuf, id: Identity, name: String, text: String) {
+    let Ok(peers) = Peers::load(&dir, &id.fingerprint) else { return };
+    let Some(peer) = peers.get(&name) else { return };
+    if let Err(e) = clip::push(&id, peer, &text).await {
+        eprintln!("clipboard to {name} failed: {e:#}");
     }
 }

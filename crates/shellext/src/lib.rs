@@ -8,13 +8,13 @@
 
 use std::{cell::Cell, ffi::c_void, os::windows::process::CommandExt, path::PathBuf, process::Command};
 use windows::{
-    core::{implement, Ref, Result, BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PWSTR},
+    core::{implement, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, HSTRING, PWSTR},
     Win32::{
         Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, S_FALSE, S_OK},
         System::Com::{CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl},
         UI::Shell::{
-            IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray, SHStrDupW,
-            ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECS_ENABLED, SIGDN_FILESYSPATH,
+            IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray,
+            SHStrDupW, ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECS_ENABLED, SIGDN_FILESYSPATH,
         },
     },
 };
@@ -34,7 +34,8 @@ fn title(text: &str) -> Result<PWSTR> {
 
 /// Device names: one "QuicDrop - <device>.lnk" per device is kept in the Send to folder.
 fn devices() -> Vec<String> {
-    let folder = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Microsoft").join("Windows").join("SendTo");
+    let folder =
+        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Microsoft").join("Windows").join("SendTo");
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -77,7 +78,13 @@ impl IExplorerCommand_Impl for Root_Impl {
         Ok(ECF_HASSUBCOMMANDS.0 as u32)
     }
     fn EnumSubCommands(&self) -> Result<IEnumExplorerCommand> {
-        let mut list: Vec<IExplorerCommand> = devices().into_iter().map(|d| Item { label: format!("Send to {d}"), args: vec!["send".into(), "--pause".into(), d], one: false }.into()).collect();
+        let mut list: Vec<IExplorerCommand> = devices()
+            .into_iter()
+            .map(|d| {
+                Item { label: format!("Send to {d}"), args: vec!["send".into(), "--pause".into(), d], one: false }
+                    .into()
+            })
+            .collect();
         list.push(Item { label: "Get a link".into(), args: vec!["share".into(), "--pause".into()], one: true }.into());
         Ok(Items { list, pos: Cell::new(0) }.into())
     }
@@ -129,7 +136,12 @@ impl IExplorerCommand_Impl for Item_Impl {
             return Ok(());
         }
         // A console window, as the Send to menu has: it shows progress, and the link or the error.
-        Command::new(bin_dir().join("qd.exe")).args(&self.args).args(&paths).creation_flags(CREATE_NEW_CONSOLE).spawn().map_err(|_| windows::core::Error::from(E_NOTIMPL))?;
+        Command::new(bin_dir().join("qd.exe"))
+            .args(&self.args)
+            .args(&paths)
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .map_err(|_| windows::core::Error::from(E_NOTIMPL))?;
         Ok(())
     }
     fn GetFlags(&self) -> Result<u32> {
@@ -157,7 +169,11 @@ impl IEnumExplorerCommand_Impl for Items_Impl {
         if !fetched.is_null() {
             unsafe { *fetched = got };
         }
-        if got == celt { S_OK } else { S_FALSE }
+        if got == celt {
+            S_OK
+        } else {
+            S_FALSE
+        }
     }
     fn Skip(&self, n: u32) -> Result<()> {
         self.pos.set((self.pos.get() + n as usize).min(self.list.len()));
@@ -193,7 +209,11 @@ impl IClassFactory_Impl for Factory_Impl {
 /// # Safety
 /// Called by COM with valid pointers: `clsid` and `iid` point at GUIDs, `object` at a place for the interface.
 #[no_mangle]
-pub unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, object: *mut *mut c_void) -> HRESULT {
+pub unsafe extern "system" fn DllGetClassObject(
+    clsid: *const GUID,
+    iid: *const GUID,
+    object: *mut *mut c_void,
+) -> HRESULT {
     unsafe {
         if clsid.is_null() || *clsid != CLSID_QUICDROP {
             return CLASS_E_CLASSNOTAVAILABLE;

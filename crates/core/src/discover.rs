@@ -5,6 +5,7 @@
 //! others. What is found is only a *hint about where to try*: every connection is still pinned to the
 //! paired device's certificate fingerprint, so a spoofed announcement cannot impersonate anyone.
 
+use crate::{identity::is_fingerprint, DEFAULT_PORT};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::{
     collections::HashMap,
@@ -13,25 +14,33 @@ use std::{
 
 const SERVICE: &str = "_quicdrop._udp.local.";
 
-/// fingerprint -> (instance name, addresses) of devices seen on the network right now.
-static LIVE: Mutex<Vec<(String, String, Vec<String>)>> = Mutex::new(Vec::new());
+/// A device seen on the network right now.
+struct Sighting {
+    fingerprint: String,
+    /// Its mDNS instance name, which is all a goodbye message carries.
+    instance: String,
+    addrs: Vec<String>,
+}
+
+static LIVE: Mutex<Vec<Sighting>> = Mutex::new(Vec::new());
 static DAEMON: OnceLock<Option<ServiceDaemon>> = OnceLock::new();
 
 /// Addresses (`ip` or `ip:port`) where the device with this fingerprint was last seen, newest knowledge first.
 pub fn live(fingerprint: &str) -> Vec<String> {
-    LIVE.lock().unwrap().iter().find(|(f, _, _)| f == fingerprint).map(|(_, _, a)| a.clone()).unwrap_or_default()
+    let live = LIVE.lock().unwrap();
+    live.iter().find(|s| s.fingerprint == fingerprint).map(|s| s.addrs.clone()).unwrap_or_default()
 }
 
 fn remember(fingerprint: String, instance: String, addrs: Vec<String>) {
     let mut live = LIVE.lock().unwrap();
-    live.retain(|(f, i, _)| *f != fingerprint && *i != instance);
+    live.retain(|s| s.fingerprint != fingerprint && s.instance != instance);
     if !addrs.is_empty() {
-        live.push((fingerprint, instance, addrs));
+        live.push(Sighting { fingerprint, instance, addrs });
     }
 }
 
 fn forget(instance: &str) {
-    LIVE.lock().unwrap().retain(|(_, i, _)| i != instance);
+    LIVE.lock().unwrap().retain(|s| s.instance != instance);
 }
 
 /// Advertise this device and start listening for the others. Safe to call more than once; it does
@@ -50,38 +59,39 @@ fn launch(own: &str, port: u16) -> Result<ServiceDaemon, mdns_sd::Error> {
     let daemon = ServiceDaemon::new()?;
     let instance = &own[..own.len().min(32)];
     let host = format!("qd-{}.local.", &own[..own.len().min(12)]);
-    let props: HashMap<String, String> = HashMap::from([("fp".to_string(), own.to_string())]);
+    let props = HashMap::from([("fp".to_string(), own.to_string())]);
     // No fixed address: the daemon keeps it in step with the machine's interfaces.
     let info = ServiceInfo::new(SERVICE, instance, &host, "", port, props)?.enable_addr_auto();
     daemon.register(info)?;
     let events = daemon.browse(SERVICE)?;
     let own = own.to_string();
-    std::thread::Builder::new()
-        .name("quicdrop-discover".into())
-        .spawn(move || {
-            while let Ok(event) = events.recv() {
-                match event {
-                    ServiceEvent::ServiceResolved(info) => {
-                        let Some(fp) = info.get_property_val_str("fp").map(str::to_lowercase) else { continue };
-                        if fp == own || fp.len() != 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
-                            continue;
-                        }
-                        let port = info.get_port();
-                        let mut addrs: Vec<String> = info
-                            .get_addresses_v4()
-                            .into_iter()
-                            .map(|ip| if port == crate::DEFAULT_PORT { ip.to_string() } else { format!("{ip}:{port}") })
-                            .collect();
-                        addrs.sort();
-                        remember(fp, info.get_fullname().to_string(), addrs);
-                    }
-                    ServiceEvent::ServiceRemoved(_, fullname) => forget(&fullname),
-                    _ => {}
-                }
+    let listen = move || {
+        while let Ok(event) = events.recv() {
+            match event {
+                ServiceEvent::ServiceResolved(info) => note(&info, &own),
+                ServiceEvent::ServiceRemoved(_, instance) => forget(&instance),
+                _ => {}
             }
-        })
-        .ok();
+        }
+    };
+    let _ = std::thread::Builder::new().name("quicdrop-discover".into()).spawn(listen);
     Ok(daemon)
+}
+
+/// Remember an announced device, unless it is this one or not a QuicDrop device at all.
+fn note(info: &ServiceInfo, own: &str) {
+    let Some(fingerprint) = info.get_property_val_str("fp").map(str::to_lowercase) else { return };
+    if fingerprint == own || !is_fingerprint(&fingerprint) {
+        return;
+    }
+    let port = info.get_port();
+    let mut addrs: Vec<String> = info
+        .get_addresses_v4()
+        .into_iter()
+        .map(|ip| if port == DEFAULT_PORT { ip.to_string() } else { format!("{ip}:{port}") })
+        .collect();
+    addrs.sort();
+    remember(fingerprint, info.get_fullname().to_string(), addrs);
 }
 
 #[cfg(test)]

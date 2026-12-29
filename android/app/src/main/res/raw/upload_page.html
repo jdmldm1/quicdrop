@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>QuicDrop</title><style>body{font:16px system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem}
+#drop{border:2px dashed #888;border-radius:12px;padding:2.5rem 1rem;text-align:center}#drop.on{background:#e8f0ff}
+li{margin:.3rem 0}</style><h2>Send files to this device</h2>
+<div id=drop>Drop files here or <input type=file id=f multiple></div><ul id=l></ul>
+<script>
+const h=new URLSearchParams(location.hash.slice(1));if(h.get('t'))localStorage.t=h.get('t');history.replaceState(null,'',location.pathname);
+const l=document.getElementById('l'),d=document.getElementById('drop');
+async function up(file){const li=document.createElement('li');li.textContent=file.name+' …';l.append(li);
+try{const r=await fetch('/upload/'+encodeURIComponent(file.name),{method:'PUT',headers:{Authorization:'Bearer '+(localStorage.t||'')},body:file});
+li.textContent=file.name+(r.ok?' ✓':' ✗ '+await r.text())}catch(e){li.textContent=file.name+' ✗ '+e}}
+function go(fs){for(const f of fs)up(f)}
+f.onchange=()=>go(f.files);
+d.ondragover=e=>{e.preventDefault();d.classList.add('on')};d.ondragleave=()=>d.classList.remove('on');
+d.ondrop=e=>{e.preventDefault();d.classList.remove('on');go(e.dataTransfer.files)};
+</script>

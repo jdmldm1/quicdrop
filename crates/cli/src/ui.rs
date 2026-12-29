@@ -3,19 +3,32 @@
 //! must carry the secret that was put in the address it opened with (and the right Host header), so
 //! neither another computer nor another website can drive it.
 
+use crate::http::{bearer, header_str, internal, json, page, Failure};
 use anyhow::{Context, Result};
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{Html, IntoResponse},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::{get, post, put},
     Router,
 };
 use futures_util::StreamExt;
-use quicdrop_core::{clip, net, transfer::sanitize, Identity, Peers};
-use std::{path::PathBuf, sync::{atomic::{AtomicU64, Ordering}, Arc}};
+use quicdrop_core::{clip, names::sanitize, net, Identity, Peers};
+use serde_json::json;
+use std::{
+    cmp::Reverse,
+    path::{self, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::UNIX_EPOCH,
+};
 use tokio::io::AsyncWriteExt;
+
+/// Files on their way out are kept here, in the config folder, until they are sent.
+const STAGING: &str = "ui-staging";
 
 struct Ctx {
     dir: PathBuf,
@@ -27,13 +40,16 @@ struct Ctx {
     counter: AtomicU64,
 }
 
-type Failure = (StatusCode, String);
+impl Ctx {
+    fn peers(&self) -> Result<Peers, Failure> {
+        Peers::load(&self.dir, &self.id.fingerprint).map_err(internal)
+    }
+}
 
 fn authorize(ctx: &Ctx, headers: &HeaderMap) -> Result<(), Failure> {
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let host_ok = host == format!("127.0.0.1:{}", ctx.port) || host == format!("localhost:{}", ctx.port);
-    let sent = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    if host_ok && sent.is_some_and(|got| net::secret_eq(got.trim(), &ctx.token)) {
+    let host = header_str(headers, "host").unwrap_or("");
+    let host_ok = ["127.0.0.1", "localhost"].iter().any(|own| host == format!("{own}:{}", ctx.port));
+    if host_ok && bearer(headers).is_some_and(|sent| net::secret_eq(sent, &ctx.token)) {
         Ok(())
     } else {
         Err((StatusCode::UNAUTHORIZED, "reopen this page with `qd ui`".into()))
@@ -42,7 +58,7 @@ fn authorize(ctx: &Ctx, headers: &HeaderMap) -> Result<(), Failure> {
 
 fn router(ctx: Arc<Ctx>) -> Router {
     Router::new()
-        .route("/", get(page))
+        .route("/", get(|| async { page(include_str!("ui.html")) }))
         .route("/api/devices", get(devices))
         .route("/api/clipboard", get(clipboard))
         .route("/api/send/{device}/{name}", put(send))
@@ -52,16 +68,11 @@ fn router(ctx: Arc<Ctx>) -> Router {
         .with_state(ctx)
 }
 
-async fn page() -> impl IntoResponse {
-    let csp = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:";
-    ([(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp)), (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))], Html(include_str!("ui.html")))
-}
-
 async fn devices(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<impl IntoResponse, Failure> {
     authorize(&ctx, &headers)?;
-    let peers = Peers::load(&ctx.dir, &ctx.id.fingerprint).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let names: Vec<String> = peers.all().iter().map(|(n, _)| n.to_string()).collect();
-    Ok(([(header::CONTENT_TYPE, "application/json")], serde_json::to_string(&names).unwrap_or_else(|_| "[]".into())))
+    let peers = ctx.peers()?;
+    let names: Vec<_> = peers.all().into_iter().map(|(name, _)| name).collect();
+    Ok(json(json!(names)))
 }
 
 async fn clipboard(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<String, Failure> {
@@ -69,10 +80,15 @@ async fn clipboard(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<St
     crate::clipboard::get().map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))
 }
 
-async fn push(State(ctx): State<Arc<Ctx>>, Path(device): Path<String>, headers: HeaderMap, body: String) -> Result<&'static str, Failure> {
+async fn push(
+    State(ctx): State<Arc<Ctx>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    body: String,
+) -> Result<&'static str, Failure> {
     authorize(&ctx, &headers)?;
-    let peers = Peers::load(&ctx.dir, &ctx.id.fingerprint).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let peer = peers.get(&device).ok_or((StatusCode::NOT_FOUND, format!("unknown device {device}")))?;
+    let peers = ctx.peers()?;
+    let peer = peers.require(&device).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
     clip::push(&ctx.id, peer, &body).await.map_err(|e| (StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok("sent")
 }
@@ -80,24 +96,22 @@ async fn push(State(ctx): State<Arc<Ctx>>, Path(device): Path<String>, headers: 
 /// The newest files (and folders) in the received folder, for the window's "Received" card.
 async fn received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<impl IntoResponse, Failure> {
     authorize(&ctx, &headers)?;
-    let mut items: Vec<(u64, serde_json::Value)> = std::fs::read_dir(&ctx.out)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            // In-progress and hidden files (.part, .sent, ...) are not received yet.
-            if name.starts_with('.') || name.ends_with(".part") {
-                return None;
-            }
-            let meta = e.metadata().ok()?;
-            let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-            Some((modified, serde_json::json!({ "name": name, "size": meta.len(), "dir": meta.is_dir(), "modified": modified })))
-        })
-        .collect();
-    items.sort_by_key(|item| std::cmp::Reverse(item.0));
-    let list: Vec<_> = items.into_iter().take(12).map(|(_, v)| v).collect();
-    Ok(([(header::CONTENT_TYPE, "application/json")], serde_json::json!({ "folder": ctx.out.display().to_string(), "files": list }).to_string()))
+    let mut files: Vec<_> = std::fs::read_dir(&ctx.out).into_iter().flatten().flatten().filter_map(describe).collect();
+    files.sort_by_key(|(modified, _)| Reverse(*modified));
+    let newest: Vec<_> = files.into_iter().take(12).map(|(_, file)| file).collect();
+    Ok(json(json!({ "folder": ctx.out.display().to_string(), "files": newest })))
+}
+
+/// When a received file arrived, and what the window shows for it.
+fn describe(entry: std::fs::DirEntry) -> Option<(u64, serde_json::Value)> {
+    let name = entry.file_name().to_string_lossy().into_owned();
+    // In-progress and hidden files (.part, .sent, ...) are not received yet.
+    if name.starts_with('.') || name.ends_with(".part") {
+        return None;
+    }
+    let meta = entry.metadata().ok()?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some((modified, json!({ "name": name, "size": meta.len(), "dir": meta.is_dir(), "modified": modified })))
 }
 
 /// Open the received folder, or one file in it (named in the body; it must be directly inside the folder).
@@ -105,10 +119,10 @@ async fn open_received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: St
     authorize(&ctx, &headers)?;
     let name = body.trim();
     let target = if name.is_empty() {
-        std::fs::create_dir_all(&ctx.out).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        std::fs::create_dir_all(&ctx.out).map_err(internal)?;
         ctx.out.clone()
     } else {
-        if name.contains(['/', '\\']) || name.starts_with('.') || name == ".." {
+        if name.contains(['/', '\\']) || name.starts_with('.') {
             return Err((StatusCode::BAD_REQUEST, "not a file in the received folder".into()));
         }
         let path = ctx.out.join(name);
@@ -117,12 +131,12 @@ async fn open_received(State(ctx): State<Arc<Ctx>>, headers: HeaderMap, body: St
         }
         path
     };
-    open_path(&target).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("cannot open it: {e}")))?;
+    open_path(&target).map_err(|e| internal(format!("cannot open it: {e}")))?;
     Ok("opened")
 }
 
 /// Hand a file or folder to the desktop (Explorer, Finder, xdg-open).
-fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+fn open_path(path: &path::Path) -> std::io::Result<()> {
     use std::process::Command;
     #[cfg(windows)]
     let mut cmd = Command::new("explorer");
@@ -142,34 +156,41 @@ impl Drop for Staged {
     }
 }
 
-async fn send(State(ctx): State<Arc<Ctx>>, Path((device, name)): Path<(String, String)>, headers: HeaderMap, body: Body) -> Result<&'static str, Failure> {
+async fn send(
+    State(ctx): State<Arc<Ctx>>,
+    Path((device, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<&'static str, Failure> {
     authorize(&ctx, &headers)?;
     let name = sanitize(&name).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    let fail = |e: &dyn std::fmt::Display| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     // Stage under the file's own name (that is the name the other device will see).
-    let folder = ctx.dir.join("ui-staging").join(format!("{}-{}", std::process::id(), ctx.counter.fetch_add(1, Ordering::Relaxed)));
-    tokio::fs::create_dir_all(&folder).await.map_err(|e| fail(&e))?;
+    let unique = format!("{}-{}", std::process::id(), ctx.counter.fetch_add(1, Ordering::Relaxed));
+    let folder = ctx.dir.join(STAGING).join(unique);
+    tokio::fs::create_dir_all(&folder).await.map_err(internal)?;
     let _cleanup = Staged(folder.clone());
     let path = folder.join(&name);
-    let mut file = tokio::fs::File::create(&path).await.map_err(|e| fail(&e))?;
+    let mut file = tokio::fs::File::create(&path).await.map_err(internal)?;
     let mut bytes = body.into_data_stream();
     while let Some(chunk) = bytes.next().await {
-        file.write_all(&chunk.map_err(|e| fail(&e))?).await.map_err(|e| fail(&e))?;
+        file.write_all(&chunk.map_err(internal)?).await.map_err(internal)?;
     }
-    file.flush().await.map_err(|e| fail(&e))?;
+    file.flush().await.map_err(internal)?;
     drop(file);
-    let node = quicdrop_api::Node::open(&ctx.dir).map_err(|e| fail(&format!("{e:#}")))?;
+    let node = quicdrop_api::Node::open(&ctx.dir).map_err(internal)?;
     node.send(&device, &[path], None, 1, |_| {}).await.map_err(|e| (StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok("sent")
 }
 
 /// Serve on 127.0.0.1 and open the window.
 pub async fn run(dir: PathBuf, id: Identity, out: PathBuf, port: u16, open: bool) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("cannot listen on 127.0.0.1:{port} (is `qd ui` already open?)"))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .with_context(|| format!("cannot listen on 127.0.0.1:{port} (is `qd ui` already open?)"))?;
     let port = listener.local_addr()?.port();
     let token = net::random_hex(16)?;
     let url = format!("http://127.0.0.1:{port}/#t={token}");
-    let _ = std::fs::remove_dir_all(dir.join("ui-staging"));
+    let _ = std::fs::remove_dir_all(dir.join(STAGING));
     println!("QuicDrop window: {url}\nClose it with Ctrl+C here.");
     if open {
         launch(&url);
@@ -188,7 +209,11 @@ fn launch(url: &str) {
     #[cfg(windows)]
     {
         for browser in ["msedge", "chrome"] {
-            if Command::new("cmd").args(["/c", "start", "", browser, &format!("--app={url}")]).status().is_ok_and(|s| s.success()) {
+            if Command::new("cmd")
+                .args(["/c", "start", "", browser, &format!("--app={url}")])
+                .status()
+                .is_ok_and(|s| s.success())
+            {
                 return;
             }
         }
@@ -208,13 +233,20 @@ fn launch(url: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::{Method, Request};
+    use axum::http::{header, Method, Request};
     use tower::ServiceExt;
 
     fn app() -> (tempfile::TempDir, Router) {
         let dir = tempfile::tempdir().unwrap();
         let id = Identity::load_or_create(dir.path()).unwrap();
-        let ctx = Arc::new(Ctx { dir: dir.path().to_path_buf(), out: dir.path().join("received"), id, token: "t".repeat(32), port: 4459, counter: AtomicU64::new(0) });
+        let ctx = Arc::new(Ctx {
+            dir: dir.path().to_path_buf(),
+            out: dir.path().join("received"),
+            id,
+            token: "t".repeat(32),
+            port: 4459,
+            counter: AtomicU64::new(0),
+        });
         (dir, router(ctx))
     }
 
@@ -235,20 +267,45 @@ mod tests {
         std::fs::write(out.join("b.part"), b"half").unwrap();
         std::fs::write(out.join(".hidden"), b"x").unwrap();
         let auth = format!("Bearer {}", "t".repeat(32));
-        let get = |uri: &str| Request::builder().uri(uri.to_string()).header(header::HOST, "127.0.0.1:4459").header(header::AUTHORIZATION, auth.clone());
+        let get = |uri: &str| {
+            Request::builder()
+                .uri(uri.to_string())
+                .header(header::HOST, "127.0.0.1:4459")
+                .header(header::AUTHORIZATION, auth.clone())
+        };
         let res = app.clone().oneshot(get("/api/received").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
-        let json: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap()).unwrap();
         let names: Vec<_> = json["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["a.txt"], "partial and hidden files are not listed");
 
         for bad in ["../secret.txt", "a/b", "..\\x", ".hidden"] {
-            let res = app.clone().oneshot(get("/api/open").method(Method::POST).body(Body::from(bad)).unwrap()).await.unwrap();
+            let res = app
+                .clone()
+                .oneshot(get("/api/open").method(Method::POST).body(Body::from(bad)).unwrap())
+                .await
+                .unwrap();
             assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
         }
-        let res = app.clone().oneshot(get("/api/open").method(Method::POST).body(Body::from("missing.txt")).unwrap()).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(get("/api/open").method(Method::POST).body(Body::from("missing.txt")).unwrap())
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
-        let res = app.clone().oneshot(Request::builder().method(Method::POST).uri("/api/open").header(header::HOST, "127.0.0.1:4459").body(Body::empty()).unwrap()).await.unwrap();
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/open")
+                    .header(header::HOST, "127.0.0.1:4459")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 
